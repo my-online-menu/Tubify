@@ -1,0 +1,7 @@
+<resources>
+    <style name="AppTheme.Launcher">
+        <item name="android:windowBackground">@drawable/splash_screen_background</item>
+        <item name="android:windowSplashScreenBackground">@color/tubifyDark</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_art</item>
+    </style>
+</resources>

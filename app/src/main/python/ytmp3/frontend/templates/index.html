@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Tubify</title>
 <script>try { document.documentElement.dataset.theme = localStorage.getItem("tubifyTheme") || "tubify"; } catch (e) {}</script>
+<link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/outfit.woff2') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 <script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
 </head>

@@ -347,10 +347,10 @@ public void triggerJsNextTrack() {
                 Intent share = new Intent(Intent.ACTION_SEND);
                 share.setType("application/json");
                 share.putExtra(Intent.EXTRA_STREAM, uri);
-                share.putExtra(Intent.EXTRA_SUBJECT, "Tubeify Library");
+                share.putExtra(Intent.EXTRA_SUBJECT, "Tubify Library");
                 share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
-                Intent chooser = Intent.createChooser(share, "Share Tubeify Library");
+                Intent chooser = Intent.createChooser(share, "Share Tubify Library");
                 chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(chooser);
             } catch (Exception e) {

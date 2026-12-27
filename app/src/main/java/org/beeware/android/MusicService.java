@@ -379,7 +379,7 @@ private void updateMetadata() {
         // Use the MediaMetadataCompat class we just imported
         MediaMetadataCompat.Builder builder = new MediaMetadataCompat.Builder()
                 .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "Tubeify")
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "Tubify")
                 // This value is what actually "stretches" the timeline slider
                 .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, player.getDuration());
 
@@ -463,7 +463,7 @@ private void updateMetadata() {
                 .setContentTitle(currentTitle)
                 .setContentText("Tubify")
                 .setContentIntent(openAppIntent())
-                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setSmallIcon(com.selvi.ytmp3.ytmp3.R.drawable.ic_stat_tubify)
                 .addAction(android.R.drawable.ic_media_previous, "Prev", prevIntent)
                 .addAction(
                         playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
@@ -545,7 +545,7 @@ private void updateMetadata() {
     private void acquireWakeLock() {
         if (wakeLock == null) {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Tubeify::Audio");
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Tubify::Audio");
         }
         if (!wakeLock.isHeld()) wakeLock.acquire();
     }
