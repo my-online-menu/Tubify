@@ -808,7 +808,7 @@ input[type="range"]::-moz-range-thumb {
   align-items: center;
   justify-content: center;
   background:
-    radial-gradient(900px 520px at 50% 34%, var(--grad1), transparent 62%),
+    radial-gradient(900px 520px at 50% 34%, var(--bg-grad-1), transparent 62%),
     var(--bg);
   /* Auto-dismiss even without JS: hold, then fade+scale away. */
   animation: splashOut .55s var(--ease) 1.5s forwards;
@@ -845,7 +845,7 @@ input[type="range"]::-moz-range-thumb {
   width: 6px;
   height: 100%;
   border-radius: 3px;
-  background: linear-gradient(180deg, var(--accent2), var(--accent));
+  background: linear-gradient(180deg, var(--accent-bright), var(--accent));
   transform-origin: bottom;
   animation: eqBounce 1s var(--ease) infinite;
 }

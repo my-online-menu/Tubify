@@ -248,15 +248,17 @@ function downloadVideo(url, event) {
     // 4. Communication with Backend
     socket.emit("download", { url });
 
-    // 5. Fallback timer
+    // 5. Watchdog: only the backend may report success.
+    armDownloadWatchdog();
+}
+
+// Fail the download if the backend goes silent (re-armed on every progress event).
+function armDownloadWatchdog() {
     clearTimeout(downloadFallbackTimer);
     downloadFallbackTimer = setTimeout(() => {
-        finalizeDownload("Downloaded ✓");
-        // Re-enable specific button if fallback hits
-        if (specificBtn) {
-            specificBtn.innerHTML = "Saved ✓";
-        }
-    }, 15000);
+        finalizeDownload("Download failed");
+        alert("The download stopped responding. Check your connection and try again.");
+    }, 90000);
 }
 
 // ================= INIT DOWNLOAD PROGRESS =================
@@ -415,6 +417,11 @@ let isAndroidPlayer = false;
 
 // ================= PLAYER =================
 
+// The native service needs a full URL; library thumbnails are "/thumb/..." paths.
+function absoluteThumb(thumb) {
+    return thumb ? new URL(thumb, "http://127.0.0.1:8000").href : "";
+}
+
 function playAudio(file, thumb, index) {
     stopCurrentTrack();
 
@@ -433,7 +440,7 @@ function playAudio(file, thumb, index) {
         // Construct the local address for Android
         // We use 'file' because it's already /download/encoded_name
         const fullUrl = "http://127.0.0.1:8000" + file;
-        Android.playAudioJS(fullUrl, thumb || "");
+        Android.playAudioJS(fullUrl, absoluteThumb(thumb));
         currentPlayer = null;
     } else {
         isAndroidPlayer = false;
@@ -460,7 +467,7 @@ window.playNextTrack = function(source) {
         miniCover.src = track.thumbnail || "/static/video-placeholder.png";
 
         if (typeof Android !== "undefined" && Android.playAudioJS) {
-            Android.playAudioJS(fileUrl, track.thumbnail || "");
+            Android.playAudioJS(fileUrl, absoluteThumb(track.thumbnail));
         } else {
             initAudio(`/download/${cleanPath}`);
         }
@@ -647,7 +654,7 @@ window.playNextTrack = function(source) {
 
         // Call the Android Service to start the new file
         if (typeof Android !== "undefined" && Android.playAudioJS) {
-            Android.playAudioJS(fileUrl, track.thumbnail || "");
+            Android.playAudioJS(fileUrl, absoluteThumb(track.thumbnail));
         } else {
             initAudio(`/download/${cleanPath}`);
         }
@@ -682,7 +689,7 @@ function playPrevTrack() {
 
     if (isAndroidPlayer && typeof Android.playAudioJS === "function") {
         const fileUrl = "http://127.0.0.1:8000/download/" + encodeURIComponent(track.path);
-        Android.playAudioJS(fileUrl, track.thumbnail || "");
+        Android.playAudioJS(fileUrl, absoluteThumb(track.thumbnail));
     } else {
         initAudio(`/download/${track.path}`);
     }
@@ -934,6 +941,7 @@ function setOverlayText(text) {
 // ================= SOCKET EVENTS =================
 socket.on("progress", d => {
     if (!downloadInProgress) return;
+    armDownloadWatchdog();
     updateProgress(Math.min(d.percent || 0, 99));
 });
 
@@ -949,7 +957,7 @@ function finalizeDownload(message) {
     clearTimeout(downloadFallbackTimer);
     downloadInProgress = false;
 
-    updateProgress(100);
+    if (message.includes("Downloaded")) updateProgress(100);
     setOverlayText(message);
     loadLibrary(); // refresh library
 

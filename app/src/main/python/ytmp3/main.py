@@ -109,7 +109,9 @@ app = Flask(
     template_folder="frontend/templates",
     static_folder="frontend/static"
 )
-socketio = SocketIO(app, async_mode="eventlet", cors_allowed_origins="*")
+# "threading" because downloads/imports emit from real threads: in eventlet mode
+# those events never reached the page (no progress, no completed, no errors).
+socketio = SocketIO(app, async_mode="threading", cors_allowed_origins="*")
 
 # ---------------- Routes ----------------
 @app.route("/")
@@ -467,30 +469,43 @@ def _download_url(url, progress_cb=None):
 
     import yt_dlp  # lazy: keeps app startup fast
     ydl_opts = {
-        # Prefer a single progressive MP4 (audio+video) when YouTube still
-        # offers one, otherwise fall back to an audio-only m4a stream, which is
-        # essentially always available and needs no ffmpeg merge. This keeps
-        # downloads working for newer videos that no longer expose itag 18.
+        # Prefer audio-only m4a (3-4 MB, plays natively, no ffmpeg needed), then
+        # a single-file MP4 for videos that don't offer it.
         "format": (
-            "best[ext=mp4][acodec!=none][vcodec!=none]/"
+            "bestaudio[ext=m4a]/"
             "best[ext=mp4][acodec!=none]/"
-            "bestaudio[ext=m4a]/bestaudio/best"
+            "bestaudio/best"
         ),
         "outtmpl": str(DOWNLOAD_DIR / "%(title).200s.%(ext)s"),
         "noplaylist": True,
         "quiet": True,
+        "no_color": True,  # errors are shown in the UI
         "retries": 5,
         "progress_hooks": [progress_hook],
         "allow_unplayable_formats": False,
         "merge_output_format": None,
-        # Force the Android player client. Without a JS runtime (which Android
-        # has none of), the default clients return URLs that fail with HTTP 403
-        # on download. The android client returns progressive URLs that work.
-        "extractor_args": {"youtube": {"player_client": ["android"]}},
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.extract_info(url, download=True)
+    # Let yt-dlp choose the YouTube client: its defaults track what currently
+    # works without a JS runtime, so keeping yt-dlp up to date is the fix when
+    # downloads break. YouTube also returns the odd random 403, so retry with
+    # freshly extracted links, and try the android client last.
+    attempts = (None, None, ["android"])
+    for n, clients in enumerate(attempts, start=1):
+        opts = dict(ydl_opts)
+        if clients:
+            opts["extractor_args"] = {"youtube": {"player_client": clients}}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.extract_info(url, download=True)
+            break
+        except yt_dlp.utils.DownloadError as e:
+            print(f"Download attempt {n}/{len(attempts)} failed: {e}")
+            if n == 1:
+                first_error = e
+            if n == len(attempts):
+                raise first_error
+            time.sleep(1)
 
     if not final["name"]:
         raise Exception("Download failed")
@@ -648,6 +663,7 @@ def handle_download(data):
             })
 
         except Exception as e:
+            print(f"Download Error: {e}")
             socketio.emit("error", {"error": str(e)})
 
     threading.Thread(target=run, daemon=True).start()
