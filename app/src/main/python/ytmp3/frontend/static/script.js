@@ -254,6 +254,8 @@ function renderRecent() {
                  onerror="this.src='/static/video-placeholder.png';">
             <button class="recent-save" onclick="event.stopPropagation(); saveRecent(recentSongs[${i}].path)"
                     aria-label="Save to library">＋</button>
+            <button class="recent-del" onclick="event.stopPropagation(); removeRecent(recentSongs[${i}].path)"
+                    aria-label="Remove from Recent">✕</button>
             <span>${escapeHtml(s.title)}</span>
         </div>`).join("");
     updateNowPlayingHighlight();
@@ -297,6 +299,27 @@ function saveRecent(path) {
         document.getElementById("dlThumb").src = song.thumbnail;
         showSaved();
     });
+}
+
+function removeRecent(path) {
+    const song = recentSongs.find(s => s.path === path);
+    if (!song) return;
+    tbConfirm("Remove from Recent", `Remove “${song.title}”? You can still find it again with Search.`,
+        "Remove", () => deleteRecent([path]));
+}
+
+function clearRecent() {
+    const paths = recentSongs.map(s => s.path);
+    tbConfirm("Clear Recent", "Remove all songs from Recent? Your Library is not affected.",
+        "Clear", () => deleteRecent(paths));
+}
+
+function deleteRecent(paths) {
+    fetch("/recent/remove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths })
+    }).then(loadLibrary);
 }
 
 // The players offer "save" only while an unsaved song is playing.
@@ -1423,6 +1446,99 @@ function createPlaylistInline() {
         if (addTargetPath) updateRowTagsForPath(addTargetPath);
     });
 }
+
+// ================= APP UPDATE =================
+// Asks GitHub for the newest release at most once a day. The answer is kept in
+// localStorage so the card can come back without asking again.
+const UPDATE_CHECK_EVERY = 20 * 3600 * 1000;
+const UPDATE_SNOOZE = 3 * 24 * 3600 * 1000;
+const updateCard = document.getElementById("updateCard");
+let offeredUpdate = null;
+
+function readUpdateState() {
+    try { return JSON.parse(localStorage.getItem("tubifyUpdate")) || {}; } catch (e) { return {}; }
+}
+
+function writeUpdateState(changes) {
+    localStorage.setItem("tubifyUpdate", JSON.stringify({ ...readUpdateState(), ...changes }));
+}
+
+function isNewerVersion(a, b) {
+    const x = a.split(".").map(Number), y = b.split(".").map(Number);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+        if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+    }
+    return false;
+}
+
+async function checkForUpdate() {
+    if (typeof Android === "undefined" || !Android.getVersionJS || offeredUpdate) return;
+    let state = readUpdateState();
+    const age = Date.now() - (state.checked || 0);
+    if (age < 0 || age > UPDATE_CHECK_EVERY) {
+        try {
+            const res = await fetch("https://api.github.com/repos/my-online-menu/Tubify/releases/latest");
+            if (!res.ok) return;
+            const release = await res.json();
+            const apk = (release.assets || []).find(a => a.name === "tubify.apk");
+            const sha = ((apk && apk.digest) || "").replace("sha256:", "");
+            writeUpdateState({
+                checked: Date.now(),
+                latest: sha ? {
+                    version: release.tag_name.replace(/^v/, ""),
+                    sha,
+                    notes: (release.body || "").split("\n").filter(l => /^\s*[-*] /.test(l))
+                        .map(l => l.replace(/^\s*[-*] /, "").replace(/\*\*/g, "").trim()).slice(0, 4)
+                } : null
+            });
+        } catch (e) {
+            return;     // offline: try again next time
+        }
+        state = readUpdateState();
+    }
+    const latest = state.latest;
+    if (!latest || offeredUpdate || !isNewerVersion(latest.version, Android.getVersionJS())) return;
+    if (state.snoozed === latest.version && Date.now() < state.snoozedUntil) return;
+    showUpdate(latest);
+}
+
+function showUpdate(latest) {
+    offeredUpdate = latest;
+    document.getElementById("updateTitle").textContent = `Tubify ${latest.version} is available`;
+    document.getElementById("updateNotes").innerHTML = latest.notes.map(n => `<li>${escapeHtml(n)}</li>`).join("");
+    if (Android.downloadedUpdateJS() === latest.version) onUpdateReady();   // left before installing
+    else setUpdateState("offer", "", "Update");
+}
+
+function setUpdateState(state, status, button) {
+    updateCard.dataset.state = state;
+    updateCard.classList.add("open");
+    document.getElementById("updateStatus").textContent = status;
+    document.getElementById("updateBtn").textContent = button;
+}
+
+function startUpdate() {
+    if (updateCard.dataset.state === "ready") return Android.installUpdateJS();
+    onUpdateProgress(0);
+    Android.downloadUpdateJS(offeredUpdate.version, offeredUpdate.sha);
+}
+
+function snoozeUpdate() {
+    writeUpdateState({ snoozed: offeredUpdate.version, snoozedUntil: Date.now() + UPDATE_SNOOZE });
+    updateCard.classList.remove("open");
+    offeredUpdate = null;
+}
+
+// Called by AppUpdater.java
+function onUpdateProgress(percent) {
+    document.getElementById("updateFill").style.transform = `scaleX(${percent / 100})`;
+    setUpdateState("loading", `Downloading ${percent}%`, "Update");
+}
+function onUpdateReady() { setUpdateState("ready", "Ready. Your songs are kept.", "Install"); }
+function onUpdateFailed() { setUpdateState("failed", "The update didn't download. Check your connection.", "Try again"); }
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
+setTimeout(checkForUpdate, 4000);
 
 // ================= INIT =================
 loadLibrary();

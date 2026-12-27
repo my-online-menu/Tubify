@@ -428,6 +428,17 @@ def save_recent():
     return jsonify({"success": bool(name) and _save_recent(name)})
 
 
+@app.route("/recent/remove", methods=["POST"])
+def remove_recent():
+    for path in (request.get_json(force=True, silent=True) or {}).get("paths") or []:
+        name = Path(str(path)).name
+        if not name:
+            continue
+        for ext in ("",) + SIDECARS:
+            (RECENT_DIR / (name + ext)).unlink(missing_ok=True)
+    return jsonify({"success": True})
+
+
 # ---------------- Playlists ----------------
 @app.route("/playlists")
 def get_playlists():

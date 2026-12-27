@@ -24,6 +24,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String BACKEND_URL = "http://127.0.0.1:8000";
     private static final int FILE_CHOOSER_CODE = 1001;
     private WebView webView;
+    private AppUpdater updater;
     private ValueCallback<Uri[]> filePathCallback;
 public static MainActivity instance;
     @Override
@@ -135,6 +136,7 @@ settings.setAllowFileAccessFromFileURLs(true);
         });
 
         // Add JS bridge to control MusicService
+        updater = new AppUpdater(this, webView);
         webView.addJavascriptInterface(new JSBridge(), "Android");
 
         webView.loadUrl(BACKEND_URL);
@@ -232,6 +234,18 @@ public void triggerJsNextTrack() {
         public boolean isPlayingJS() {
             return MusicService.instance != null && MusicService.instance.isPlaying();
         }
+
+        @JavascriptInterface
+        public String getVersionJS() { return updater.currentVersion(); }
+
+        @JavascriptInterface
+        public void downloadUpdateJS(String version, String sha256) { updater.download(version, sha256); }
+
+        @JavascriptInterface
+        public String downloadedUpdateJS() { return updater.downloadedVersion(); }
+
+        @JavascriptInterface
+        public void installUpdateJS() { updater.install(); }
 
         @JavascriptInterface
         public void shareLibraryJS(String json) {

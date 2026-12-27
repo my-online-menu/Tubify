@@ -22,6 +22,20 @@
 <header class="app-header">
   <div class="brand">Tubeify<span class="brand-dot">.</span></div>
 </header>
+<!-- UPDATE CARD -->
+<div id="updateCard" data-state="offer">
+  <div class="up-text">
+    <strong id="updateTitle"></strong>
+    <ul id="updateNotes"></ul>
+    <span id="updateStatus" role="status"></span>
+  </div>
+  <div class="dl-track"><div id="updateFill"></div></div>
+  <div class="up-btns">
+    <button class="lib-btn" onclick="snoozeUpdate()">Later</button>
+    <button class="save-btn" id="updateBtn" onclick="startUpdate()">Update</button>
+  </div>
+</div>
+
 <!-- SEARCH -->
 <div id="searchSection" class="section active">
   
@@ -39,7 +53,10 @@
 
   <!-- Songs played without saving -->
   <div id="recentWrap" style="display:none;">
-    <h3>Recent</h3>
+    <div class="recent-head">
+      <h3>Recent</h3>
+      <button onclick="clearRecent()">Clear</button>
+    </div>
     <div id="recentRow"></div>
   </div>
 
