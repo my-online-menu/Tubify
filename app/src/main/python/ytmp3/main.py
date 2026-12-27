@@ -16,6 +16,13 @@ from flask import Flask, request, jsonify  # Add 'jsonify' here
 DOWNLOAD_DIR = Path.home() / "ytmp3_downloads"
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
+# Songs played without saving. Same layout as DOWNLOAD_DIR (file + sidecars) so
+# saving one is just a move. Only the newest RECENT_MAX are kept.
+RECENT_DIR = Path.home() / "tubeify_recent"
+RECENT_DIR.mkdir(parents=True, exist_ok=True)
+RECENT_MAX = 10
+SIDECARS = (".thumb", ".url", ".jpg")
+
 # Playlists are stored as a single JSON file in app-private home (survives
 # app updates, same as the songs). Shape:
 #   {"playlists": [{"id": "...", "name": "...", "songs": ["file.mp4", ...]}]}
@@ -205,7 +212,7 @@ def playlist():
             "playlists": tags_by_song.get(s["path"], []),
         })
 
-    return jsonify({"video": video})
+    return jsonify({"video": video, "recent": _recent_songs()})
 
 
 # ---------------- Local thumbnail cache ----------------
@@ -214,11 +221,12 @@ def thumb(name):
     """Serve a locally-cached thumbnail image (works offline). If it isn't
     cached yet, bounce to the remote URL from the .thumb sidecar — a background
     task fills in the local copies so later loads are instant and offline."""
-    jpg = DOWNLOAD_DIR / (name + ".jpg")
+    folder = _folder_of(name)
+    jpg = folder / (name + ".jpg")
     if jpg.exists():
         return send_file(jpg, mimetype="image/jpeg", conditional=True)
 
-    tp = Path(str(DOWNLOAD_DIR / name) + ".thumb")
+    tp = folder / (name + ".thumb")
     if tp.exists():
         try:
             u = tp.read_text(errors="ignore").strip()
@@ -229,11 +237,11 @@ def thumb(name):
     abort(404)
 
 
-def _cache_thumb(media_filename, url):
+def _cache_thumb(media_filename, url, folder=DOWNLOAD_DIR):
     """Download a thumbnail image next to its song as '<file>.jpg'. Non-fatal."""
     if not url:
         return
-    jpg = DOWNLOAD_DIR / (media_filename + ".jpg")
+    jpg = folder / (media_filename + ".jpg")
     if jpg.exists():
         return
     try:
@@ -269,7 +277,7 @@ def _backfill_thumbs():
 
 @app.route("/download/<filename>")
 def download(filename):
-    file_path = DOWNLOAD_DIR / filename
+    file_path = _folder_of(filename) / filename
     if not file_path.exists():
         abort(404)
 
@@ -317,6 +325,107 @@ def remove():
             _save_playlists(playlists)
 
     return {"success": True}
+
+
+# ---------------- Recent (played without saving) ----------------
+def _folder_of(name):
+    """Library first, so a song keeps its address when it is saved mid-play."""
+    if not (DOWNLOAD_DIR / name).exists() and (RECENT_DIR / name).exists():
+        return RECENT_DIR
+    return DOWNLOAD_DIR
+
+
+def _recent_songs():
+    """Unsaved songs, last played first."""
+    songs = []
+    files = [f for f in RECENT_DIR.iterdir() if f.suffix in MEDIA_EXT]
+    for f in sorted(files, key=os.path.getmtime, reverse=True):
+        if (DOWNLOAD_DIR / f.name).exists():
+            continue
+        try:
+            url = Path(str(f) + ".url").read_text(errors="ignore").strip()
+        except Exception:
+            url = ""
+        songs.append({
+            "title": f.stem,
+            "path": f.name,
+            "thumbnail": "/thumb/" + quote(f.name, safe=""),
+            "url": url,
+        })
+    return songs
+
+
+def _trim_recent():
+    """Keep the newest RECENT_MAX songs; also clears leftovers of failed loads."""
+    files = [f for f in RECENT_DIR.iterdir() if f.suffix in MEDIA_EXT]
+    files.sort(key=os.path.getmtime, reverse=True)
+    keep = set()
+    for f in files[:RECENT_MAX]:
+        keep.add(f.name)
+        keep.update(f.name + ext for ext in SIDECARS)
+    for f in RECENT_DIR.iterdir():
+        if f.name not in keep:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+
+def _video_id(url):
+    m = re.search(r"(?:v=|youtu\.be/|/shorts/|/embed/)([\w-]{11})", url or "")
+    return m.group(1) if m else None
+
+
+def _find_local(url, folder):
+    """Name of the song already downloaded from this video, or None."""
+    vid = _video_id(url)
+    if not vid:
+        return None
+    for f in folder.glob("*.url"):
+        song = f.with_suffix("")
+        try:
+            if _video_id(f.read_text(errors="ignore")) == vid and song.exists():
+                return song.name
+        except OSError:
+            pass
+    return None
+
+
+def _save_recent(name):
+    """Move a recent song into the library. No download needed."""
+    src = RECENT_DIR / name
+    if not src.exists():
+        return False
+    for ext in SIDECARS:
+        side = RECENT_DIR / (name + ext)
+        if side.exists():
+            side.replace(DOWNLOAD_DIR / side.name)
+    src.replace(DOWNLOAD_DIR / name)
+    os.utime(DOWNLOAD_DIR / name)  # newest in the library
+    _invalidate_songs()
+    return True
+
+
+@app.route("/local", methods=["POST"])
+def local_song():
+    """Is this video already on the phone (library or recent)?"""
+    url = (request.get_json(force=True, silent=True) or {}).get("url")
+    name = _find_local(url, DOWNLOAD_DIR) or _find_local(url, RECENT_DIR)
+    return jsonify({"path": name})
+
+
+@app.route("/recent/touch", methods=["POST"])
+def touch_recent():
+    name = Path((request.get_json(force=True, silent=True) or {}).get("path") or "").name
+    if name and (RECENT_DIR / name).exists():
+        os.utime(RECENT_DIR / name)
+    return jsonify({"success": True})
+
+
+@app.route("/recent/save", methods=["POST"])
+def save_recent():
+    name = Path((request.get_json(force=True, silent=True) or {}).get("path") or "").name
+    return jsonify({"success": bool(name) and _save_recent(name)})
 
 
 # ---------------- Playlists ----------------
@@ -425,8 +534,8 @@ def remove_from_playlist():
 
 
 # ---------------- Core Download Helper ----------------
-def _download_url(url, progress_cb=None):
-    """Download a single URL into DOWNLOAD_DIR.
+def _download_url(url, progress_cb=None, folder=DOWNLOAD_DIR):
+    """Download a single URL into folder (the library by default).
 
     Saves a "<file>.thumb" sidecar (thumbnail URL) and a "<file>.url" sidecar
     (the source YouTube URL, used later for export/import).
@@ -458,7 +567,7 @@ def _download_url(url, progress_cb=None):
                 except Exception:
                     pass
                 # Cache the image locally too (offline + fast library render).
-                _cache_thumb(Path(filename).name, thumb)
+                _cache_thumb(Path(filename).name, thumb, folder)
 
             # Persist the source URL so the song can be exported/re-imported later.
             source_url = info.get("webpage_url") or url
@@ -473,10 +582,9 @@ def _download_url(url, progress_cb=None):
         # a single-file MP4 for videos that don't offer it.
         "format": (
             "bestaudio[ext=m4a]/"
-            "best[ext=mp4][acodec!=none]/"
-            "bestaudio/best"
+            "best[ext=mp4][acodec!=none]"
         ),
-        "outtmpl": str(DOWNLOAD_DIR / "%(title).200s.%(ext)s"),
+        "outtmpl": str(folder / "%(title).200s.%(ext)s"),
         "noplaylist": True,
         "quiet": True,
         "no_color": True,  # errors are shown in the UI
@@ -488,29 +596,26 @@ def _download_url(url, progress_cb=None):
 
     # Let yt-dlp choose the YouTube client: its defaults track what currently
     # works without a JS runtime, so keeping yt-dlp up to date is the fix when
-    # downloads break. YouTube also returns the odd random 403, so retry with
-    # freshly extracted links, and try the android client last.
-    attempts = (None, None, ["android"])
-    for n, clients in enumerate(attempts, start=1):
-        opts = dict(ydl_opts)
-        if clients:
-            opts["extractor_args"] = {"youtube": {"player_client": clients}}
+    # downloads break.
+    # In about 1 of 3 sessions YouTube serves only the first 1 MB and answers 403
+    # for the rest, whatever the format or range. Such a link never recovers, but
+    # a new YoutubeDL is a new session, and a bad one is refused immediately.
+    attempts = 6
+    for n in range(1, attempts + 1):
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.extract_info(url, download=True)
             break
         except yt_dlp.utils.DownloadError as e:
-            print(f"Download attempt {n}/{len(attempts)} failed: {e}")
-            if n == 1:
-                first_error = e
-            if n == len(attempts):
-                raise first_error
-            time.sleep(1)
+            print(f"Download attempt {n}/{attempts} failed: {e}")
+            if "403" not in str(e) or n == attempts:
+                raise
+            time.sleep(max(0, n - 2))  # refusals come in bursts: 0, 0, 1, 2, 3 s
 
     if not final["name"]:
         raise Exception("Download failed")
 
-    final_path = DOWNLOAD_DIR / final["name"]
+    final_path = folder / final["name"]
     # Audio-only fallbacks are much smaller than a video, so use a low floor
     # just to catch truly empty/failed downloads.
     if not final_path.exists() or final_path.stat().st_size < 50_000:
@@ -638,6 +743,7 @@ def export_file():
 @socketio.on("download")
 def handle_download(data):
     url = data.get("url")
+    play = data.get("mode") == "play"  # listen only: goes to Recent, not the library
     if not url:
         socketio.emit("error", {"error": "No URL"})
         return
@@ -654,13 +760,22 @@ def handle_download(data):
                     socketio.emit("progress", {"percent": percent})
                     last_emit[0] = now
 
-            final_filename = _download_url(url, cb)
+            if play:
+                final_filename = _find_local(url, DOWNLOAD_DIR) or _find_local(url, RECENT_DIR)
+                if not final_filename:
+                    final_filename = _download_url(url, cb, RECENT_DIR)
+                    os.utime(RECENT_DIR / final_filename)
+                    _trim_recent()
+            else:
+                final_filename = _find_local(url, DOWNLOAD_DIR)
+                recent = None if final_filename else _find_local(url, RECENT_DIR)
+                if recent and _save_recent(recent):
+                    final_filename = recent
+                if not final_filename:
+                    final_filename = _download_url(url, cb)
 
             socketio.emit("progress", {"percent": 100})
-            socketio.emit("completed", {
-                "file_path": final_filename,
-                "format": "mp4"
-            })
+            socketio.emit("completed", {"file_path": final_filename})
 
         except Exception as e:
             print(f"Download Error: {e}")

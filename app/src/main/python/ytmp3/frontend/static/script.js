@@ -11,8 +11,9 @@ let playHistory = [];      // indices actually played, so Prev works in shuffle
 let currentPlayer = null; // <audio> element for playback
 let currentFile = "";
 let currentThumb = "";
-let downloadInProgress = false;
-let downloadFallbackTimer = null;
+let download = null;             // current download, see DOWNLOAD section
+let downloadWatchdog = null;
+const savedUrls = new Set();     // saved since the app was opened
 
 // ================= DOM =================
 const miniPlayer = document.getElementById("miniPlayer");
@@ -79,16 +80,19 @@ function doSearch() {
                <img loading="lazy" decoding="async" src="${v.thumbnail || '/static/video-placeholder.png'}"
      onerror="this.src='/static/video-placeholder.png';">
                 <div class="item-info">
-                    <strong>${v.title}</strong><br>
+                    <strong>${escapeHtml(v.title)}</strong><br>
                     <small>${v.channel} • ${v.duration}</small>
                     <div style="margin-top:8px; display:flex; gap:10px;">
-                       <button class="save-btn" onclick="downloadVideo('${v.url}', event)">Save</button>
-                        <button class="preview-btn" onclick="openPreview('${v.url}')">Preview</button>
+                       <button class="save-btn" data-url="${escapeHtml(v.url)}" data-title="${escapeHtml(v.title)}"
+                               data-thumb="${escapeHtml(v.thumbnail)}" onclick="downloadFromButton(this)">Save</button>
+                        <button class="play-now-btn" data-url="${escapeHtml(v.url)}" data-title="${escapeHtml(v.title)}"
+                               data-thumb="${escapeHtml(v.thumbnail)}" onclick="playFromButton(this)">▶ Play</button>
                     </div>
                 </div>
             `;
             container.appendChild(div);
         });
+        syncSaveButtons();
     })
     .catch(err => {
         console.error(err);
@@ -97,215 +101,226 @@ function doSearch() {
     });
 }
 
-// ================= PREVIEW SYSTEM =================
-function openPreview(videoUrl) {
-    const modal = document.getElementById("previewModal");
-    const container = document.getElementById("iframeContainer");
-
-    // Bulletproof Regex to find the 11-char ID
-    const regExp = /^.*(youtu\.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
-    const match = videoUrl.match(regExp);
-    const videoId = (match && match[2].length === 11) ? match[2] : null;
-
-    if (videoId) {
-        // Stop background music if it's playing
-        if (typeof stopCurrentTrack === "function") stopCurrentTrack(); 
-        
-        container.innerHTML = `
-            <iframe width="100%" height="100%" 
-                src="https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0&modestbranding=1" 
-                frameborder="0" 
-                allow="autoplay; encrypted-media; picture-in-picture" 
-                allowfullscreen>
-            </iframe>`;
-
-        modal.style.display = "flex";
-    } else {
-        alert("Preview unavailable for this link.");
-    }
-}
-
-function closePreview() {
-    const modal = document.getElementById("previewModal");
-    const container = document.getElementById("iframeContainer");
-    container.innerHTML = ""; // Stop video/audio immediately
-    modal.style.display = "none";
-}
-
-// ================= PREVIEW SYSTEM =================
-
-/**
- * Opens a YouTube preview modal and handles UI/Android state
- * @param {string} videoUrl - The full YouTube URL
- * @param {string} title - The title of the video
- */
-function openPreview(videoUrl, title) {
-    const modal = document.getElementById("previewModal");
-    const container = document.getElementById("iframeContainer");
-    const downloadBtn = document.getElementById("previewDownloadBtn");
-
-    // SAFETY CHECK: Prevents "Cannot set property innerHTML of null"
-    if (!modal || !container || !downloadBtn) {
-        console.error("Preview Error: One or more HTML elements (previewModal, iframeContainer, previewDownloadBtn) are missing.");
-        return;
-    }
-
-    // Extract Video ID (handles normal, shortened, and playlist URLs)
-    let videoId = "";
-    try {
-        if (videoUrl.includes("v=")) {
-            videoId = videoUrl.split("v=")[1].split("&")[0];
-        } else if (videoUrl.includes("youtu.be/")) {
-            videoId = videoUrl.split("youtu.be/")[1].split("?")[0];
-        } else if (videoUrl.includes("/shorts/")) {
-            videoId = videoUrl.split("/shorts/")[1].split("?")[0];
-        }
-    } catch (e) {
-        console.error("Regex/Split Error:", e);
-        alert("Could not extract Video ID");
-        return;
-    }
-
-    if (videoId) {
-        // 1. Pause background audio using the global function
-        if (typeof stopCurrentTrack === "function") {
-            stopCurrentTrack(); 
-        }
-
-        // 2. Pause Android Service if playing
-        if (typeof Android !== "undefined" && Android.isPlayingJS()) {
-            Android.togglePlayPauseJS();
-        }
-
-        // 3. Inject the Iframe (Auto-play enabled)
-container.innerHTML = `
-    <iframe width="100%" height="100%" 
-        src="https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&modestbranding=1&rel=0&hl=en&origin=http://127.0.0.1:8000" 
-        frameborder="0" 
-        allow="autoplay; encrypted-media; picture-in-picture" 
-        allowfullscreen>
-    </iframe>`;
-
-        // 4. Configure the download button click event
-        downloadBtn.onclick = (event) => {
-            closePreview();
-            // Passing null/event as second param for the enhanced downloadVideo logic
-            downloadVideo(videoUrl, event); 
-        };
-
-        // 5. Show the modal
-        modal.style.display = "flex";
-    } else {
-        alert("Invalid YouTube URL for preview");
-    }
-}
-
-/**
- * Closes the preview and kills the iframe to stop audio/video
- */
-function closePreview() {
-    const modal = document.getElementById("previewModal");
-    const container = document.getElementById("iframeContainer");
-    
-    if (modal) modal.style.display = "none";
-    if (container) container.innerHTML = ""; // This stops the YouTube video immediately
-}
-
-function closePreview() {
-    const modal = document.getElementById("previewModal");
-    const container = document.getElementById("iframeContainer");
-    container.innerHTML = ""; // This kills the video and the audio immediately
-    modal.style.display = "none";
-}
-
 // ================= DOWNLOAD =================
-function downloadVideo(url, event) {
-    if (downloadInProgress) return alert("A download is already running");
+// One download at a time, shown in the floating #dlCard so the rest of the app
+// stays usable. States: preparing -> downloading -> saved | failed.
+const dlCard = document.getElementById("dlCard");
+let dlHideTimer = null;
 
-    // 1. Target the specific button clicked in the list
-    let specificBtn = null;
-    if (event && event.target) {
-        specificBtn = event.target;
-        specificBtn.disabled = true;
-        specificBtn.innerHTML = "Pending...";
-        specificBtn.style.opacity = "0.5";
-        specificBtn.style.cursor = "not-allowed";
+function downloadFromButton(btn) {
+    downloadVideo(btn.dataset.url, btn.dataset.title, btn.dataset.thumb);
+}
+
+// Listen without saving: load the song into Recent, then play it.
+async function playFromButton(btn) {
+    const { url, title, thumb } = btn.dataset;
+    const local = await fetch("/local", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url })
+    }).then(r => r.json()).catch(() => ({}));
+    if (local.path) playLocal(local.path);
+    else downloadVideo(url, title, thumb, "play");
+}
+
+function downloadVideo(url, title, thumb, mode = "save") {
+    if (download && (download.state === "preparing" || download.state === "downloading")) {
+        dlCard.classList.remove("nudge");
+        void dlCard.offsetWidth;            // restart the animation
+        dlCard.classList.add("nudge");
+        return;
     }
 
-    downloadInProgress = true;
-
-    // 2. Disable main search button for safety
-    const searchBtn = document.getElementById("searchBtn");
-    if (searchBtn) {
-        searchBtn.disabled = true;
-        searchBtn.style.opacity = 0.6;
-        searchBtn.style.cursor = "not-allowed";
-    }
-
-    // 3. UI Feedback
-    initProgressOverlay("Downloading...");
-
-    // 4. Communication with Backend
-    socket.emit("download", { url });
-
-    // 5. Watchdog: only the backend may report success.
+    download = { url, title: title || "New song", thumb: thumb || "", mode, state: "preparing", target: 0, shown: 0 };
+    document.getElementById("dlTitle").textContent = download.title;
+    document.getElementById("dlThumb").src = download.thumb || "/static/video-placeholder.png";
+    drawDownloadPercent();
+    setDownloadState("preparing", "Getting it ready…");
     armDownloadWatchdog();
+    socket.emit("download", { url, mode });
+}
+
+function setDownloadState(state, text) {
+    clearTimeout(dlHideTimer);
+    download.state = state;
+    dlCard.dataset.state = state;
+    dlCard.classList.add("open");
+    document.body.classList.add("dl-open");
+    document.getElementById("dlStatus").textContent = text;
+    syncSaveButtons();
+}
+
+function closeDownloadCard() {
+    clearTimeout(dlHideTimer);
+    dlCard.classList.remove("open");
+    document.body.classList.remove("dl-open");
+}
+
+function retryDownload() {
+    if (download) downloadVideo(download.url, download.title, download.thumb, download.mode);
+}
+
+// Progress arrives in jumps; glide towards the latest value instead.
+function animateDownload() {
+    const d = download;
+    if (!d || d.state !== "downloading") return;
+    d.shown += (d.target - d.shown) * 0.12;
+    if (d.target - d.shown < 0.3) d.shown = d.target;
+    drawDownloadPercent();
+    if (d.shown < d.target) requestAnimationFrame(animateDownload);
+    else d.animating = false;
+}
+
+function drawDownloadPercent() {
+    const p = Math.round(download.shown);
+    document.getElementById("dlFill").style.transform = `scaleX(${download.shown / 100})`;
+    document.getElementById("dlPercent").textContent = p + "%";
+}
+
+function syncSaveButtons() {
+    const active = download && (download.state === "preparing" || download.state === "downloading");
+    document.querySelectorAll(".save-btn[data-url]").forEach(btn => {
+        const saving = active && download.mode === "save" && btn.dataset.url === download.url;
+        const saved = !saving && savedUrls.has(btn.dataset.url);
+        btn.classList.toggle("is-saving", !!saving);
+        btn.classList.toggle("is-saved", saved);
+        btn.disabled = !!saving || saved;
+        btn.textContent = saving ? "Saving" : saved ? "Saved ✓" : "Save";
+    });
 }
 
 // Fail the download if the backend goes silent (re-armed on every progress event).
 function armDownloadWatchdog() {
-    clearTimeout(downloadFallbackTimer);
-    downloadFallbackTimer = setTimeout(() => {
-        finalizeDownload("Download failed");
-        alert("The download stopped responding. Check your connection and try again.");
+    clearTimeout(downloadWatchdog);
+    downloadWatchdog = setTimeout(() => {
+        failDownload("It stopped responding. Check your connection and try again.");
     }, 90000);
 }
 
-// ================= INIT DOWNLOAD PROGRESS =================
-function initProgressOverlay(text) {
-    const overlay = document.getElementById("loadingOverlay");
-
-    // Show overlay
-    overlay.style.display = "flex";
-
-    // Text
-    let p = overlay.querySelector("p");
-    if (!p) {
-        p = document.createElement("p");
-        overlay.appendChild(p);
-    }
-    p.textContent = text;
-
-    // Progress bar
-    if (!progressBar) {
-        progressBar = document.createElement("div");
-        progressBar.className = "progress-bar";
-        overlay.appendChild(progressBar);
-    }
-    if (!progressText) {
-        progressText = document.createElement("div");
-        progressText.className = "progress-text";
-        overlay.appendChild(progressText);
-    }
-
-    updateProgress(0);
+function failDownload(message) {
+    clearTimeout(downloadWatchdog);
+    if (!download) return;
+    // "ERROR: [youtube] <id>: Reason. Long technical hint" -> "Reason"
+    if (/\b403\b/.test(message)) message = "YouTube refused it this time, try again";
+    const reason = String(message || "").replace(/^ERROR:\s*/i, "").replace(/^\[[^\]]+\]\s*[\w-]+:\s*/, "").split(". ")[0];
+    setDownloadState("failed", reason || "Something went wrong");
 }
 
+socket.on("progress", d => {
+    if (!download || download.state === "saved" || download.state === "failed") return;
+    armDownloadWatchdog();
+    download.target = Math.max(download.target, Math.min(d.percent || 0, 100));
+    if (download.state === "preparing") setDownloadState("downloading", download.mode === "play" ? "Loading" : "Downloading");
+    if (!download.animating) {
+        download.animating = true;
+        requestAnimationFrame(animateDownload);
+    }
+});
+
+socket.on("completed", d => {
+    clearTimeout(downloadWatchdog);
+    const refreshed = loadLibrary();
+    if (!download) return;
+    if (download.mode === "play") {
+        download.state = "saved";
+        closeDownloadCard();
+        refreshed.then(() => playLocal(d.file_path));
+        return;
+    }
+    showSaved();
+});
+
+function showSaved() {
+    savedUrls.add(download.url);
+    download.shown = download.target = 100;
+    drawDownloadPercent();
+    setDownloadState("saved", "Saved to your library");
+    dlHideTimer = setTimeout(closeDownloadCard, 2600);
+}
+
+socket.on("error", d => failDownload(d && d.error));
+
+// ================= RECENT =================
+// The last songs played without saving. They stay on the phone until newer ones
+// push them out; saving one only moves it into the library.
+let recentSongs = [];
+
+function renderRecent() {
+    const row = document.getElementById("recentRow");
+    document.getElementById("recentWrap").style.display = recentSongs.length ? "" : "none";
+    row.innerHTML = recentSongs.map((s, i) => `
+        <div class="recent-tile" data-path="${escapeHtml(s.path)}" onclick="playLocal(recentSongs[${i}].path)">
+            <img loading="lazy" decoding="async" src="${s.thumbnail}" alt=""
+                 onerror="this.src='/static/video-placeholder.png';">
+            <button class="recent-save" onclick="event.stopPropagation(); saveRecent(recentSongs[${i}].path)"
+                    aria-label="Save to library">＋</button>
+            <span>${escapeHtml(s.title)}</span>
+        </div>`).join("");
+    updateNowPlayingHighlight();
+}
+
+// Play a song that is already on the phone, from the library or from Recent.
+function playLocal(path) {
+    const libraryIndex = originalLibrary.findIndex(s => s.path === path);
+    if (libraryIndex >= 0) return playByIndex(libraryIndex);
+
+    const index = recentSongs.findIndex(s => s.path === path);
+    if (index < 0) return;
+    // It moves to the front of Recent, then continues with the others in that order.
+    playlist = [recentSongs[index], ...recentSongs.filter((_, i) => i !== index)];
+    resetShuffleState();
+    playAudio(`/download/${encodeURIComponent(path)}`, recentSongs[index].thumbnail, 0);
+
+    fetch("/recent/touch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path })
+    }).then(loadLibrary);
+}
+
+function saveRecent(path) {
+    const song = recentSongs.find(s => s.path === path);
+    if (!song) return;
+    fetch("/recent/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path })
+    }).then(r => r.json()).then(res => {
+        loadLibrary();
+        if (!res.success) return;
+        savedUrls.add(song.url);
+        syncSaveButtons();
+        // Don't take over the card while something else is loading.
+        if (download && (download.state === "preparing" || download.state === "downloading")) return;
+        download = { url: song.url, title: song.title, thumb: song.thumbnail, mode: "save", state: "saved", target: 100, shown: 100 };
+        document.getElementById("dlTitle").textContent = song.title;
+        document.getElementById("dlThumb").src = song.thumbnail;
+        showSaved();
+    });
+}
+
+// The players offer "save" only while an unsaved song is playing.
+function syncPlayerSave() {
+    const unsaved = recentSongs.some(s => s.path === currentPlayingPath);
+    document.querySelectorAll(".player-save").forEach(b => { b.style.display = unsaved ? "" : "none"; });
+}
 
 // ================= LIBRARY =================
 let originalLibrary = []; 
 
 // ================= LIBRARY =================
 function loadLibrary() {
-    fetch("/playlist")
+    return fetch("/playlist")
         .then(r => {
             if (!r.ok) throw new Error("Backend starting...");
             return r.json();
         })
         .then(data => {
             originalLibrary = data.video || [];
-            playlist = [...originalLibrary];
-            renderLibrary(playlist);
+            recentSongs = data.recent || [];
+            syncQueueWithLibrary();
+            renderLibrary(originalLibrary);
+            renderRecent();
             const title = document.getElementById("libraryTitle");
             if (title) title.textContent = `Library (${originalLibrary.length})`;
             console.log("Library loaded successfully");
@@ -315,6 +330,24 @@ function loadLibrary() {
             // If offline or backend not ready, wait and try again
             setTimeout(loadLibrary, 1000);
         });
+}
+
+// Refreshing the library must not replace the queue of a song that is playing:
+// new songs shift every index, and the queue may be a playlist. Only drop
+// deleted songs and keep pointing at the current one.
+function syncQueueWithLibrary() {
+    if (currentIndex < 0) {
+        playlist = [...originalLibrary];
+        return;
+    }
+    const existing = new Set([...originalLibrary, ...recentSongs].map(s => s.path));
+    const kept = playlist.filter(s => existing.has(s.path));
+    if (kept.length === playlist.length) return;
+    const now = kept.findIndex(s => s.path === currentPlayingPath);
+    // If the current song itself was deleted, step back one so Next plays the one after it.
+    currentIndex = now >= 0 ? now : kept.length ? (currentIndex - 1 + kept.length) % kept.length : 0;
+    playlist = kept;
+    resetShuffleState();
 }
 
 // New helper function to draw the list
@@ -362,7 +395,8 @@ function renderLibrary(items) {
 }
 // Mark the row of the currently-playing song (green border) wherever it appears.
 function updateNowPlayingHighlight() {
-    document.querySelectorAll(".list-item").forEach(el => {
+    syncPlayerSave();
+    document.querySelectorAll(".list-item, .recent-tile").forEach(el => {
         if (el.dataset && el.dataset.path && el.dataset.path === currentPlayingPath) {
             el.classList.add("active");
         } else {
@@ -890,110 +924,6 @@ function removeVideo(path) {
 
  
 
-// ================= DOWNLOAD PROGRESS =================
-let progressBar = null;
-let progressText = null;
-
-function initProgressOverlay(text) {
-    const overlay = document.getElementById("loadingOverlay");
-    showOverlay("loadingOverlay", true);
-
-    // Text
-    let p = overlay.querySelector("p");
-    if (!p) {
-        p = document.createElement("p");
-        overlay.appendChild(p);
-    }
-    p.textContent = text;
-
-    // Progress bar
-    if (!progressBar) {
-        progressBar = document.createElement("div");
-        progressBar.className = "progress-bar";
-        overlay.appendChild(progressBar);
-    }
-    if (!progressText) {
-        progressText = document.createElement("div");
-        progressText.className = "progress-text";
-        overlay.appendChild(progressText);
-    }
-
-    updateProgress(0);
-}
-
-function updateProgress(percent) {
-    if (!progressBar || !progressText) return;
-    progressBar.style.width = percent + "%";
-    progressText.textContent = percent.toFixed(0) + "%";
-}
-
-function resetProgress() {
-    if (progressBar) progressBar.style.width = "0%";
-    if (progressText) progressText.textContent = "";
-}
-
-function setOverlayText(text) {
-    const overlay = document.getElementById("loadingOverlay");
-    const p = overlay.querySelector("p");
-    if (p) p.textContent = text;
-}
-
-// ================= SOCKET EVENTS =================
-socket.on("progress", d => {
-    if (!downloadInProgress) return;
-    armDownloadWatchdog();
-    updateProgress(Math.min(d.percent || 0, 99));
-});
-
-socket.on("completed", () => finalizeDownload("Downloaded ✓"));
-
-socket.on("error", d => {
-    finalizeDownload("Download failed");
-    alert(d.error || "Download failed");
-});
-
-// ================= FINALIZE DOWNLOAD =================
-function finalizeDownload(message) {
-    clearTimeout(downloadFallbackTimer);
-    downloadInProgress = false;
-
-    if (message.includes("Downloaded")) updateProgress(100);
-    setOverlayText(message);
-    loadLibrary(); // refresh library
-
-    // 1. Re-enable the main search button
-    const searchBtn = document.getElementById("searchBtn");
-    if (searchBtn) {
-        searchBtn.disabled = false;
-        searchBtn.style.opacity = 1;
-        searchBtn.style.cursor = "pointer";
-    }
-
-    // 2. Re-enable any specific "Save" buttons in the list
-    // We look for any button that was set to "Pending..."
-    const allSaveBtns = document.querySelectorAll(".save-btn");
-    allSaveBtns.forEach(btn => {
-        if (btn.innerHTML === "Pending...") {
-            // If the download was successful, mark it as Saved
-            if (message.includes("Downloaded")) {
-                btn.innerHTML = "Saved ✓";
-                btn.style.background = "#28a745"; // Success green
-            } else {
-                // If it failed, reset it back to Save
-                btn.innerHTML = "Save";
-                btn.disabled = false;
-                btn.style.opacity = 1;
-                btn.style.cursor = "pointer";
-            }
-        }
-    });
-
-    // 3. Hide overlay after a short delay
-    setTimeout(() => {
-        showOverlay("loadingOverlay", false);
-        resetProgress();
-    }, 1500);
-}
 // ================= UTILS =================
 function showOverlay(id, show) {
     const el = document.getElementById(id);
@@ -1001,22 +931,6 @@ function showOverlay(id, show) {
     el.style.display = show ? "flex" : "none";
 }
 
-function updateProgress(percent) {
-    if (!progressBar || !progressText) return;
-    progressBar.style.width = percent + "%";
-    progressText.textContent = percent.toFixed(0) + "%";
-}
-
-function resetProgress() {
-    if (progressBar) progressBar.style.width = "0%";
-    if (progressText) progressText.textContent = "";
-}
-
-function setOverlayText(text) {
-    const overlay = document.getElementById("loadingOverlay");
-    const p = overlay.querySelector("p");
-    if (p) p.textContent = text;
-}
 // ================= MINI PLAYER SYNC =================
 function syncMiniPlayButton() {
     if (currentPlayer) {
