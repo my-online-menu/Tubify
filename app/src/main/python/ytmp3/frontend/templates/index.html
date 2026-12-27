@@ -3,11 +3,25 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Tubeify</title>
+<title>Tubify</title>
+<script>try { document.documentElement.dataset.theme = localStorage.getItem("tubifyTheme") || "tubify"; } catch (e) {}</script>
 <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 <script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
 </head>
 <body>
+
+<!-- ICONS -->
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2"/><rect x="13.5" y="5" width="4" height="14" rx="1.2"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 5.8v12.4a.9.9 0 0 0 1.4.75L15.5 13v5a1.25 1.25 0 0 0 2.5 0V6a1.25 1.25 0 0 0-2.5 0v5L6.4 5.05A.9.9 0 0 0 5 5.8z"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M19 5.8v12.4a.9.9 0 0 1-1.4.75L8.5 13v5A1.25 1.25 0 0 1 6 18V6a1.25 1.25 0 0 1 2.5 0v5l9.1-5.95a.9.9 0 0 1 1.4.75z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V5.2a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7M6.8 7l.7 11.6a1 1 0 0 0 1 .9h7a1 1 0 0 0 1-.9L17.200 7"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M3 7h2.800c2 0 3.300 1 4.300 2.700l2.300 4.600c1 1.700 2.300 2.700 4.300 2.700H20.500M3 17h2.800c1.500 0 2.600-.6 3.400-1.600M13.300 8.600c.8-1 1.900-1.600 3.400-1.600h3.800M18 4.500L20.500 7 18 9.500M18 14.500l2.500 2.500-2.500 2.500"/></symbol>
+</svg>
 
 <!-- STARTUP SPLASH -->
 <div id="splashScreen">
@@ -20,7 +34,7 @@
 </div>
 
 <header class="app-header">
-  <div class="brand">Tubeify<span class="brand-dot">.</span></div>
+  <div class="brand">Tubify<span class="brand-dot">.</span></div>
 </header>
 <!-- UPDATE CARD -->
 <div id="updateCard" data-state="offer">
@@ -144,6 +158,32 @@
   </div>
 </div>
 
+<!-- SETTINGS -->
+<div id="settingsSection" class="section">
+  <div class="library-header"><h3>Settings</h3></div>
+
+  <div class="set-title">Theme</div>
+  <div id="themeGrid"></div>
+
+  <div class="set-title">Player</div>
+  <label class="set-row">
+    <div>
+      <strong>Floating player</strong>
+      <span id="floatingHint"></span>
+    </div>
+    <input type="checkbox" role="switch" class="switch" id="floatingSwitch" onchange="setFloating(this.checked)">
+  </label>
+
+  <div class="set-title">About</div>
+  <div class="set-row">
+    <div>
+      <strong>Tubify <span id="appVersion"></span></strong>
+      <span id="updateInfo">New versions are announced here</span>
+    </div>
+    <button class="lib-btn" id="checkBtn" onclick="checkNow()">Check for updates</button>
+  </div>
+</div>
+
 <!-- ADD TO PLAYLIST MODAL -->
 <div id="addToPlaylistModal" class="tb-modal">
   <div class="tb-modal-box">
@@ -195,11 +235,12 @@
   <img id="miniCover" src="/static/video-placeholder.png"
        onerror="this.src='/static/video-placeholder.png';">
   <div class="info" id="miniInfo">No file playing</div>
-  <button class="player-save miniSaveBtn" style="display:none;" onclick="saveRecent(currentPlayingPath)" aria-label="Save to library">＋</button>
-  <button class="prevBtn" onclick="playPrevTrack()">◄◄</button>
-  <button class="playPauseBtn" onclick="toggleMiniPlay()">▶</button>
-  <button class="nextBtn" onclick="playNextTrack()">►►</button>
-  <button class="closeMiniBtn" onclick="closeMiniPlayer()">❌</button>
+  <button class="player-save miniSaveBtn" style="display:none;" onclick="saveRecent(currentPlayingPath)" aria-label="Save to library"><svg class="ic line"><use href="#i-plus"/></svg></button>
+  <button class="prevBtn" onclick="playPrevTrack()" aria-label="Previous"><svg class="ic"><use href="#i-prev"/></svg></button>
+  <button class="playPauseBtn" onclick="toggleMiniPlay()"></button>
+  <button class="nextBtn" onclick="playNextTrack()" aria-label="Next"><svg class="ic"><use href="#i-next"/></svg></button>
+  <button class="closeMiniBtn" onclick="closeMiniPlayer()" aria-label="Close player"><svg class="ic line"><use href="#i-close"/></svg></button>
+  <div class="mini-progress"><div id="miniFill"></div></div>
 </div>
 
 <!-- DOWNLOAD CARD (after #miniPlayer: CSS lifts it when the player is open) -->
@@ -224,8 +265,9 @@
 
 <!-- FULL SCREEN AUDIO PLAYER -->
 <div id="fullAudioPlayer">
+    <div id="fullBackdrop"></div>
     <div class="full-player-container">
-        <button class="close-top" onclick="closeFullAudioPlayer()">❌</button>
+        <button class="close-top" onclick="closeFullAudioPlayer()" aria-label="Close"><svg class="ic line"><use href="#i-down"/></svg></button>
 
         <img id="fullCover" src="/static/video-placeholder.png"
      onerror="this.src='/static/video-placeholder.png';" alt="Cover">
@@ -234,14 +276,15 @@
 
         <div class="slider-container">
             <input type="range" id="audioTimeline" min="0" max="1" value="0" step="0.1">
-            <div class="time-display" id="fullTime">『⩇⩇:⩇⩇』</div>
+            <div class="time-display" id="fullTime">0:00</div>
         </div>
   
         <div class="controls">
-            <button class="btn shuffle-btn" id="shuffleBtn" onclick="toggleShuffle()" title="Shuffle" aria-label="Shuffle">🔀</button>
-            <button class="btn" onclick="playPrevTrack()">◄◄</button>
-            <button class="btn playPauseBtn" id="fullPlayPauseBtn" onclick="toggleFullPlay()">▶</button>
-            <button class="btn" onclick="playNextTrack()">►►</button>
+            <button class="btn shuffle-btn" id="shuffleBtn" onclick="toggleShuffle()" title="Shuffle" aria-label="Shuffle"><svg class="ic line"><use href="#i-shuffle"/></svg></button>
+            <button class="btn" onclick="playPrevTrack()" aria-label="Previous"><svg class="ic"><use href="#i-prev"/></svg></button>
+            <button class="btn playPauseBtn" id="fullPlayPauseBtn" onclick="toggleFullPlay()"></button>
+            <button class="btn" onclick="playNextTrack()" aria-label="Next"><svg class="ic"><use href="#i-next"/></svg></button>
+            <span class="btn ghost-slot"><svg class="ic line"><use href="#i-shuffle"/></svg></span>
         </div>
     </div>
 </div>
@@ -255,17 +298,21 @@
 
 <!-- BOTTOM TABS -->
 <nav class="bottom-tabs">
-  <button class="tab active" onclick="switchTab('searchSection',event)">
+  <button class="tab active" data-tab="searchSection" onclick="switchTab('searchSection')">
     <svg class="tab-ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
     <span>Search</span>
   </button>
-  <button class="tab" onclick="switchTab('videoSection',event)">
+  <button class="tab" data-tab="videoSection" onclick="switchTab('videoSection')">
     <svg class="tab-ic" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
     <span>Library</span>
   </button>
-  <button class="tab" onclick="switchTab('playlistSection',event)">
+  <button class="tab" data-tab="playlistSection" onclick="switchTab('playlistSection')">
     <svg class="tab-ic" viewBox="0 0 24 24"><line x1="3" y1="6" x2="15" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="11" y2="18"/><path d="M16 11l5 3.5-5 3.5z"/></svg>
     <span>Playlists</span>
+  </button>
+  <button class="tab" data-tab="settingsSection" onclick="switchTab('settingsSection')">
+    <svg class="tab-ic" viewBox="0 0 24 24"><path d="M4 7h8.500M17.500 7H20M4 17h2.500M11.500 17H20"/><circle cx="15" cy="7" r="2.500"/><circle cx="9" cy="17" r="2.500"/></svg>
+    <span>Settings</span>
   </button>
 </nav>
 

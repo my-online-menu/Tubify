@@ -9,6 +9,8 @@ import android.webkit.WebChromeClient;
 import android.webkit.ValueCallback;
 import android.content.Intent;
 import android.net.Uri;
+import android.provider.Settings;
+import org.json.JSONObject;
 import android.webkit.JavascriptInterface;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
@@ -64,6 +66,7 @@ instance = this; // <--- ADD THIS LINE HERE
         // Setup WebView
         webView = new WebView(this);
         webView.setTag("webview_tag"); // Add this line
+        webView.setBackgroundColor(0xff0b0b10);  // no white flash before the page paints
 if (MusicService.instance != null) {
             MusicService.instance.musicWebView = webView;
         }
@@ -156,6 +159,37 @@ settings.setAllowFileAccessFromFileURLs(true);
         }
     }
 
+    // The floating player shows only while Tubify is not on screen.
+    @Override
+    protected void onStart() {
+        super.onStart();
+        setAppVisible(true);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        setAppVisible(false);
+    }
+
+    private void setAppVisible(boolean visible) {
+        FloatingPlayer.appVisible = visible;
+        refreshFloatingPlayer();
+    }
+
+    private void refreshFloatingPlayer() {
+        MusicService service = MusicService.instance;
+        if (service != null && service.floating() != null) service.floating().refresh();
+    }
+
+    /** Back closes what is open first, then leaves the app running in the background. */
+    @Override
+    public void onBackPressed() {
+        webView.evaluateJavascript("window.handleBack ? handleBack() : false", handled -> {
+            if (!"true".equals(handled)) moveTaskToBack(true);
+        });
+    }
+
 public void triggerJsNextTrack() {
     if (webView != null) {
         webView.post(() -> {
@@ -233,6 +267,52 @@ public void triggerJsNextTrack() {
         @JavascriptInterface
         public boolean isPlayingJS() {
             return MusicService.instance != null && MusicService.instance.isPlaying();
+        }
+
+        @JavascriptInterface
+        public String nowPlayingJS() {
+            return MusicService.instance == null ? "" : MusicService.instance.nowPlaying();
+        }
+
+        /** "on", "off", or "blocked" when Android's permission is missing. */
+        @JavascriptInterface
+        public String getFloatingJS() {
+            if (!FloatingPlayer.isWanted(MainActivity.this)) return "off";
+            return Settings.canDrawOverlays(MainActivity.this) ? "on" : "blocked";
+        }
+
+        @JavascriptInterface
+        public void setFloatingJS(boolean on) {
+            FloatingPlayer.setWanted(MainActivity.this, on);
+            refreshFloatingPlayer();
+            if (on && !Settings.canDrawOverlays(MainActivity.this)) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:" + getPackageName())));
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+        }
+
+        /** Theme colours for the parts drawn by Android. */
+        @JavascriptInterface
+        public void setThemeJS(String json) {
+            FloatingPlayer.saveTheme(MainActivity.this, json);
+            runOnUiThread(() -> {
+                try {
+                    JSONObject theme = new JSONObject(json);
+                    int flags = getWindow().getDecorView().getSystemUiVisibility();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        int light = android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                        getWindow().getDecorView().setSystemUiVisibility(
+                                theme.optBoolean("light") ? flags | light : flags & ~light);
+                        getWindow().setNavigationBarColor(FloatingPlayer.color(theme, "bg", 0xff000000));
+                    }
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            });
         }
 
         @JavascriptInterface

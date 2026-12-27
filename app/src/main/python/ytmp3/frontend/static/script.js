@@ -25,11 +25,10 @@ const fullTime = document.getElementById("fullTime");
 miniPlayer.style.display = "none";
 
 // ================= TABS =================
-function switchTab(section, event) {
+function switchTab(section) {
     document.querySelectorAll(".section").forEach(s => s.classList.remove("active"));
     document.getElementById(section).classList.add("active");
-    document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-    (event.currentTarget || event.target).classList.add("active");
+    document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === section));
 
     // Refresh data when entering a tab
     if (section === "videoSection") {
@@ -41,11 +40,18 @@ function switchTab(section, event) {
         if (detail) detail.style.display = "none";
         if (overview) overview.style.display = "block";
         loadPlaylists();
+    } else if (section === "settingsSection") {
+        syncSettings();
     }
 }
 
 // ================= SEARCH SYSTEM =================
 document.getElementById("searchBtn").addEventListener("click", doSearch);
+document.getElementById("queryInput").addEventListener("keydown", e => {
+    if (e.key !== "Enter") return;
+    e.target.blur();    // hide the keyboard
+    doSearch();
+});
 
 function doSearch() {
     const q = document.getElementById("queryInput").value.trim();
@@ -86,7 +92,7 @@ function doSearch() {
                        <button class="save-btn" data-url="${escapeHtml(v.url)}" data-title="${escapeHtml(v.title)}"
                                data-thumb="${escapeHtml(v.thumbnail)}" onclick="downloadFromButton(this)">Save</button>
                         <button class="play-now-btn" data-url="${escapeHtml(v.url)}" data-title="${escapeHtml(v.title)}"
-                               data-thumb="${escapeHtml(v.thumbnail)}" onclick="playFromButton(this)">▶ Play</button>
+                               data-thumb="${escapeHtml(v.thumbnail)}" onclick="playFromButton(this)">Play</button>
                     </div>
                 </div>
             `;
@@ -249,13 +255,13 @@ function renderRecent() {
     const row = document.getElementById("recentRow");
     document.getElementById("recentWrap").style.display = recentSongs.length ? "" : "none";
     row.innerHTML = recentSongs.map((s, i) => `
-        <div class="recent-tile" data-path="${escapeHtml(s.path)}" onclick="playLocal(recentSongs[${i}].path)">
+        <div class="recent-tile" data-path="${escapeHtml(s.path)}" onclick="playSong(recentSongs[${i}].path)">
             <img loading="lazy" decoding="async" src="${s.thumbnail}" alt=""
                  onerror="this.src='/static/video-placeholder.png';">
             <button class="recent-save" onclick="event.stopPropagation(); saveRecent(recentSongs[${i}].path)"
-                    aria-label="Save to library">＋</button>
+                    aria-label="Save to library">${icon("plus", true)}</button>
             <button class="recent-del" onclick="event.stopPropagation(); removeRecent(recentSongs[${i}].path)"
-                    aria-label="Remove from Recent">✕</button>
+                    aria-label="Remove from Recent">${icon("close", true)}</button>
             <span>${escapeHtml(s.title)}</span>
         </div>`).join("");
     updateNowPlayingHighlight();
@@ -341,6 +347,7 @@ function loadLibrary() {
         .then(data => {
             originalLibrary = data.video || [];
             recentSongs = data.recent || [];
+            restorePlayer();
             syncQueueWithLibrary();
             renderLibrary(originalLibrary);
             renderRecent();
@@ -353,6 +360,34 @@ function loadLibrary() {
             // If offline or backend not ready, wait and try again
             setTimeout(loadLibrary, 1000);
         });
+}
+
+// Android may close the screen while the music goes on. When it opens again, pick
+// up the song and queue that are playing. Runs once, after the first library load.
+let playerRestored = false;
+
+function restorePlayer() {
+    if (playerRestored) return;
+    playerRestored = true;
+    if (currentIndex >= 0 || typeof Android === "undefined" || !Android.nowPlayingJS) return;
+    const path = Android.nowPlayingJS();
+    const songs = new Map([...recentSongs, ...originalLibrary].map(s => [s.path, s]));
+    if (!songs.has(path)) return;
+
+    let queue = [];
+    try { queue = JSON.parse(localStorage.getItem("tubifyQueue")) || []; } catch (e) { /* use the library */ }
+    if (!queue.includes(path)) queue = originalLibrary.some(s => s.path === path) ? originalLibrary.map(s => s.path) : [path];
+    playlist = queue.filter(p => songs.has(p)).map(p => songs.get(p));
+    currentIndex = playlist.findIndex(s => s.path === path);
+    currentPlayingPath = path;
+    isAndroidPlayer = true;
+    const song = playlist[currentIndex];
+    currentThumb = song.thumbnail;
+    miniInfo.textContent = song.title;
+    miniCover.src = song.thumbnail;
+    miniPlayer.style.display = "flex";
+    updateFullAudioPlayer();
+    syncMiniPlayButton();
 }
 
 // Refreshing the library must not replace the queue of a song that is playing:
@@ -374,9 +409,28 @@ function syncQueueWithLibrary() {
 }
 
 // New helper function to draw the list
+function icon(name, line) {
+    return `<svg class="ic${line ? " line" : ""}"><use href="#i-${name}"/></svg>`;
+}
+
+function rowArt(song) {
+    return `<div class="row-art"><img loading="lazy" decoding="async" src="${song.thumbnail || '/static/video-placeholder.png'}" alt=""
+                 onerror="this.src='/static/video-placeholder.png';"><span class="row-eq" aria-hidden="true"><i></i><i></i><i></i></span></div>`;
+}
+
+// Tapping a song plays it; tapping the one that is already on opens the player.
+function playSong(path) {
+    if (path === currentPlayingPath) openFullAudioPlayer();
+    else playLocal(path);
+}
+
 function renderLibrary(items) {
     const container = document.getElementById("videoList");
     if (!container) return;
+    if (!items.length) {
+        container.innerHTML = `<div class="playlist-empty">${originalLibrary.length ? "No songs match your search." : "No songs yet. Find one in Search and tap Save."}</div>`;
+        return;
+    }
 
     // Build in a fragment and insert once (fewer reflows for big libraries).
     const frag = document.createDocumentFragment();
@@ -389,7 +443,8 @@ function renderLibrary(items) {
         const masterIndex = indexByPath[v.path];
 
         const div = document.createElement("div");
-        div.className = "list-item";
+        div.className = "list-item song";
+        div.onclick = () => playSong(v.path);
         div.dataset.path = v.path;
         if (v.path && v.path === currentPlayingPath) div.classList.add("active");
 
@@ -400,15 +455,13 @@ function renderLibrary(items) {
         // We only pass the INDEX to the functions.
         // This avoids all quote/syntax errors.
         div.innerHTML = `
-            <img loading="lazy" decoding="async" src="${v.thumbnail || '/static/video-placeholder.png'}"
-     onerror="this.src='/static/video-placeholder.png';">
-            <div class="item-info" style="white-space:normal;">
-                <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(v.title)}</div>
+            ${rowArt(v)}
+            <div class="item-info">
+                <div class="song-title">${escapeHtml(v.title)}</div>
                 <div class="song-tags">${tags}</div>
             </div>
-            <button class="addtag-btn" onclick="openAddToPlaylist(${masterIndex})" title="Add to playlist">＋</button>
-            <button class="icon-btn play-btn" onclick="playByIndex(${masterIndex})">▶</button>
-            <button class="icon-btn del-btn" onclick="removeByIndex(${masterIndex})">✕</button>
+            <button class="row-btn" onclick="event.stopPropagation(); openAddToPlaylist(${masterIndex})" aria-label="Add to playlist">${icon("plus", true)}</button>
+            <button class="row-btn" onclick="event.stopPropagation(); removeByIndex(${masterIndex})" aria-label="Delete song">${icon("trash", true)}</button>
         `;
         frag.appendChild(div);
     });
@@ -418,6 +471,7 @@ function renderLibrary(items) {
 }
 // Mark the row of the currently-playing song (green border) wherever it appears.
 function updateNowPlayingHighlight() {
+    if (currentPlayingPath) localStorage.setItem("tubifyQueue", JSON.stringify(playlist.map(s => s.path)));
     syncPlayerSave();
     document.querySelectorAll(".list-item, .recent-tile").forEach(el => {
         if (el.dataset && el.dataset.path && el.dataset.path === currentPlayingPath) {
@@ -508,31 +562,6 @@ function playAudio(file, thumb, index) {
     syncMiniPlayButton();
     updateFullAudioPlayer(); 
 }
-
-// REPLACE your window.playNextTrack with this one
-window.playNextTrack = function(source) {
-    if (!playlist || playlist.length === 0) return;
-
-    currentIndex = (currentIndex + 1) % playlist.length;
-    const track = playlist[currentIndex];
-
-    if (track) {
-        const cleanPath = track.path.startsWith('/') ? track.path.substring(1) : track.path;
-        const fileUrl = `http://127.0.0.1:8000/download/${encodeURIComponent(cleanPath)}`;
-        
-        miniInfo.textContent = track.title;
-        miniCover.src = track.thumbnail || "/static/video-placeholder.png";
-
-        if (typeof Android !== "undefined" && Android.playAudioJS) {
-            Android.playAudioJS(fileUrl, absoluteThumb(track.thumbnail));
-        } else {
-            initAudio(`/download/${cleanPath}`);
-        }
-        
-        updateFullAudioPlayer();
-        syncMiniPlayButton();
-    }
-};
 
 function initAudio(src) {
     stopCurrentTrack();
@@ -778,6 +807,7 @@ function updateFullAudioPlayer() {
 
     fullCover.src = track.thumbnail || "/static/video-placeholder.png";
     fullInfo.textContent = track.title || "No file playing";
+    document.getElementById("fullBackdrop").style.backgroundImage = track.thumbnail ? `url("${absoluteThumb(track.thumbnail)}")` : "none";
 
     syncFullPlayButton();
     syncShuffleButton();
@@ -802,12 +832,19 @@ function bindWebTimeline() {
     };
 }
 
+function showPlayed(pos, dur) {
+    const part = dur > 0 ? Math.min(1, pos / dur) : 0;
+    document.getElementById("miniFill").style.transform = `scaleX(${part})`;
+    audioTimeline.style.setProperty("--played", part * 100 + "%");
+}
+
 // ================= SEEK =================
 audioTimeline.addEventListener("input", (e) => {
     userIsDragging = true;
     const val = parseFloat(e.target.value);
     const max = parseFloat(e.target.max) || 0;
     // Update text immediately while sliding
+    showPlayed(val, max);
     if (fullTime) fullTime.textContent = formatTime(val) + " / " + formatTime(max);
 });
 
@@ -836,12 +873,26 @@ function toggleFullPlay() {
 
 // ================= OPEN/CLOSE FULL PLAYER =================
 miniPlayer.addEventListener("click", e => {
-    if (e.target.closest("button")) return;
+    if (!e.target.closest("button")) openFullAudioPlayer();
+});
 
+function openFullAudioPlayer() {
     fullAudioPlayer.style.display = "flex";
     fullAudioPlayer.style.animation = "popIn 0.25s ease";
     updateFullAudioPlayer();
-});
+}
+
+// Swipe down to close the full player.
+let swipeStart = null;
+fullAudioPlayer.addEventListener("touchstart", e => {
+    swipeStart = e.target === audioTimeline ? null : e.touches[0];
+}, { passive: true });
+fullAudioPlayer.addEventListener("touchend", e => {
+    if (!swipeStart) return;
+    const end = e.changedTouches[0], down = end.clientY - swipeStart.clientY;
+    if (down > 90 && down > 2 * Math.abs(end.clientX - swipeStart.clientX)) closeFullAudioPlayer();
+    swipeStart = null;
+}, { passive: true });
 
 function closeFullAudioPlayer() {
     fullAudioPlayer.style.animation = "popOut 0.25s ease forwards";
@@ -875,9 +926,8 @@ function startAndroidTimelineSync() {
             if (dur > 0) {
                 audioTimeline.max = dur;
                 audioTimeline.value = pos;
-                
-                const timeString = formatTime(pos);
-                if (fullTime) fullTime.textContent = timeString;
+                showPlayed(pos, dur);
+                fullTime.textContent = formatTime(pos) + " / " + formatTime(dur);
             } else {
                 if (fullTime) fullTime.textContent = "0:00";
             }
@@ -889,15 +939,19 @@ function startAndroidTimelineSync() {
 startAndroidTimelineSync();
 
 // ================= FULL PLAYER PLAY/PAUSE SYNC =================
-function syncFullPlayButton() {
-    if (!isAndroidPlayer && currentPlayer) {
-        fullPlayPauseBtn.textContent =
-            currentPlayer.paused ? "▶" : "❚❚";
-    } else if (isAndroidPlayer && Android?.isPlayingJS) {
-        fullPlayPauseBtn.textContent =
-            Android.isPlayingJS() ? "❚❚" : "▶";
-    }
+function isPlayingNow() {
+    if (currentPlayer) return !currentPlayer.paused;
+    return typeof Android !== "undefined" && !!Android.isPlayingJS && Android.isPlayingJS();
 }
+
+function setPlayIcon(btn, playing) {
+    if (btn.dataset.playing === String(playing)) return;
+    btn.dataset.playing = playing;
+    btn.innerHTML = icon(playing ? "pause" : "play");
+    btn.setAttribute("aria-label", playing ? "Pause" : "Play");
+}
+
+function syncFullPlayButton() { setPlayIcon(fullPlayPauseBtn, isPlayingNow()); }
 
 // ================= AUTO UPDATE ON TRACK CHANGE =================
 const _playAudio = playAudio;
@@ -956,13 +1010,11 @@ function showOverlay(id, show) {
 
 // ================= MINI PLAYER SYNC =================
 function syncMiniPlayButton() {
-    if (currentPlayer) {
-        playPauseBtn.textContent = currentPlayer.paused ? "▶" : "❚❚";
-    } else if (typeof Android !== "undefined" && Android.isPlayingJS) {
-        playPauseBtn.textContent = Android.isPlayingJS() ? "❚❚" : "▶";
-    }
+    const playing = isPlayingNow();
+    setPlayIcon(playPauseBtn, playing);
+    setPlayIcon(fullPlayPauseBtn, playing);
+    document.body.classList.toggle("is-playing", playing);
 }
-
 
 // ================= BACKGROUND POLLING =================
 function startBackgroundSync() {
@@ -1217,15 +1269,14 @@ function renderPlaylistSongs() {
     container.innerHTML = "";
     currentPlaylistSongs.forEach((v, i) => {
         const div = document.createElement("div");
-        div.className = "list-item";
+        div.className = "list-item song";
+        div.onclick = () => v.path === currentPlayingPath ? openFullAudioPlayer() : playPlaylistSong(i);
         div.dataset.path = v.path;
         if (v.path && v.path === currentPlayingPath) div.classList.add("active");
         div.innerHTML = `
-            <img loading="lazy" decoding="async" src="${v.thumbnail || '/static/video-placeholder.png'}"
-                 onerror="this.src='/static/video-placeholder.png';">
-            <span class="item-info">${escapeHtml(v.title)}</span>
-            <button class="icon-btn play-btn" onclick="playPlaylistSong(${i})">▶</button>
-            <button class="icon-btn del-btn" onclick="removeFromPlaylist(${i})">✕</button>
+            ${rowArt(v)}
+            <div class="item-info"><div class="song-title">${escapeHtml(v.title)}</div></div>
+            <button class="row-btn" onclick="event.stopPropagation(); removeFromPlaylist(${i})" aria-label="Remove from playlist">${icon("close", true)}</button>
         `;
         container.appendChild(div);
     });
@@ -1448,9 +1499,9 @@ function createPlaylistInline() {
 }
 
 // ================= APP UPDATE =================
-// Asks GitHub for the newest release at most once a day. The answer is kept in
+// Asks GitHub for the newest release every few hours at most. The answer is kept in
 // localStorage so the card can come back without asking again.
-const UPDATE_CHECK_EVERY = 20 * 3600 * 1000;
+const UPDATE_CHECK_EVERY = 6 * 3600 * 1000;
 const UPDATE_SNOOZE = 3 * 24 * 3600 * 1000;
 const updateCard = document.getElementById("updateCard");
 let offeredUpdate = null;
@@ -1471,14 +1522,16 @@ function isNewerVersion(a, b) {
     return false;
 }
 
-async function checkForUpdate() {
-    if (typeof Android === "undefined" || !Android.getVersionJS || offeredUpdate) return;
+// force: asked for in Settings. Returns "offline", "current" or "available".
+async function checkForUpdate(force = false) {
+    if (typeof Android === "undefined" || !Android.getVersionJS) return "current";
+    if (offeredUpdate) return "available";
     let state = readUpdateState();
     const age = Date.now() - (state.checked || 0);
-    if (age < 0 || age > UPDATE_CHECK_EVERY) {
+    if (force || age < 0 || age > UPDATE_CHECK_EVERY) {
         try {
             const res = await fetch("https://api.github.com/repos/my-online-menu/Tubify/releases/latest");
-            if (!res.ok) return;
+            if (!res.ok) return "offline";
             const release = await res.json();
             const apk = (release.assets || []).find(a => a.name === "tubify.apk");
             const sha = ((apk && apk.digest) || "").replace("sha256:", "");
@@ -1492,14 +1545,15 @@ async function checkForUpdate() {
                 } : null
             });
         } catch (e) {
-            return;     // offline: try again next time
+            return "offline";     // try again next time
         }
         state = readUpdateState();
     }
     const latest = state.latest;
-    if (!latest || offeredUpdate || !isNewerVersion(latest.version, Android.getVersionJS())) return;
-    if (state.snoozed === latest.version && Date.now() < state.snoozedUntil) return;
-    showUpdate(latest);
+    if (!latest || !isNewerVersion(latest.version, Android.getVersionJS())) return "current";
+    if (!force && state.snoozed === latest.version && Date.now() < state.snoozedUntil) return "available";
+    if (!offeredUpdate) showUpdate(latest);
+    return "available";
 }
 
 function showUpdate(latest) {
@@ -1537,9 +1591,94 @@ function onUpdateProgress(percent) {
 function onUpdateReady() { setUpdateState("ready", "Ready. Your songs are kept.", "Install"); }
 function onUpdateFailed() { setUpdateState("failed", "The update didn't download. Check your connection.", "Try again"); }
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    checkForUpdate();
+    syncSettings();         // e.g. back from Android's permission screen
+    syncMiniPlayButton();
+});
 setTimeout(checkForUpdate, 4000);
 
+// ================= SETTINGS =================
+const THEMES = [
+    { id: "tubify", name: "Tubify", bg: "#0b0b10", line: "#2a2a38", accent: "#1db954" },
+    { id: "ocean",  name: "Ocean",  bg: "#090d14", line: "#263448", accent: "#2f9bff" },
+    { id: "violet", name: "Violet", bg: "#0d0a14", line: "#2f2646", accent: "#9b6bff" },
+    { id: "sunset", name: "Sunset", bg: "#120b0a", line: "#3a2925", accent: "#ff7a45" },
+    { id: "black",  name: "Black",  bg: "#000000", line: "#232328", accent: "#1db954" },
+    { id: "light",  name: "Light",  bg: "#f3f5f7", line: "#dde2e7", accent: "#12964a" }
+];
+
+function currentTheme() {
+    const id = document.documentElement.dataset.theme;
+    return THEMES.some(t => t.id === id) ? id : "tubify";
+}
+
+function applyTheme(id) {
+    document.documentElement.dataset.theme = id;
+    localStorage.setItem("tubifyTheme", id);
+    if (typeof Android !== "undefined" && Android.setThemeJS) {
+        const css = getComputedStyle(document.documentElement), color = n => css.getPropertyValue(n).trim();
+        Android.setThemeJS(JSON.stringify({
+            light: id === "light", bg: color("--bg"), surface: color("--surface-2"), border: color("--surface-3"),
+            text: color("--text"), dim: color("--text-dim"), accent: color("--accent"), onAccent: color("--on-accent")
+        }));
+    }
+    renderThemes();
+}
+
+function renderThemes() {
+    const now = currentTheme();
+    document.getElementById("themeGrid").innerHTML = THEMES.map(t => `
+        <button class="theme-tile${t.id === now ? " on" : ""}" aria-pressed="${t.id === now}" onclick="applyTheme('${t.id}')">
+            <span class="demo" style="background:${t.bg}">
+                <b style="background:${t.line}"></b><b style="background:${t.line};width:70%"></b><b style="background:${t.accent};width:45%"></b>
+            </span>${t.name}
+        </button>`).join("");
+}
+
+function setFloating(on) {
+    if (typeof Android !== "undefined" && Android.setFloatingJS) Android.setFloatingJS(on);
+    syncSettings();
+}
+
+function syncSettings() {
+    const native = typeof Android !== "undefined" && Android.getFloatingJS;
+    const state = native ? Android.getFloatingJS() : "off";
+    const hint = document.getElementById("floatingHint");
+    document.getElementById("floatingSwitch").checked = state === "on";
+    hint.textContent = state === "blocked"
+        ? "Android needs your permission: turn it on again and allow “Display over other apps” for Tubify."
+        : "A small bubble over other apps while music plays. Tap it to open a mini player.";
+    hint.classList.toggle("warn", state === "blocked");
+    document.getElementById("appVersion").textContent = native ? Android.getVersionJS() : "";
+}
+
+async function checkNow() {
+    const btn = document.getElementById("checkBtn"), info = document.getElementById("updateInfo");
+    btn.disabled = true;
+    info.textContent = "Checking…";
+    const result = await checkForUpdate(true);
+    info.textContent = result === "offline" ? "Couldn't check. Are you online?"
+        : result === "available" ? `Version ${offeredUpdate.version} is ready at the top of the screen`
+        : "You have the newest version";
+    btn.disabled = false;
+}
+
+// Android's Back button. Returns false when there is nothing left to close.
+function handleBack() {
+    const modals = document.querySelectorAll(".tb-modal.open");
+    if (modals.length) modals[modals.length - 1].classList.remove("open");
+    else if (fullAudioPlayer.style.display === "flex") closeFullAudioPlayer();
+    else if (document.getElementById("playlistSection").classList.contains("active") && currentPlaylistId) closePlaylistDetail();
+    else if (!document.getElementById("searchSection").classList.contains("active")) switchTab("searchSection");
+    else return false;
+    return true;
+}
+
 // ================= INIT =================
+applyTheme(currentTheme());
+syncSettings();
+syncMiniPlayButton();
 loadLibrary();
 startBackgroundSync();

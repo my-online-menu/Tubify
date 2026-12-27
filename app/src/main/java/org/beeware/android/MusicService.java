@@ -51,6 +51,7 @@ public class MusicService extends Service {
     // Guards against the poll-check and onCompletion both advancing the same
     // track-end (which would skip a song). Reset when a new track starts.
     private boolean autoAdvancing = false;
+    private FloatingPlayer floating;
     private Handler autoNextHandler;
 private Runnable autoNextRunnable;
 
@@ -64,6 +65,7 @@ private Runnable autoNextRunnable;
         createNotificationChannel();
         initMediaSession();
         initPlayer();
+        floating = new FloatingPlayer(this);
 
         startForeground(NOTIF_ID, buildNotification(false));
     }
@@ -240,7 +242,7 @@ private void notifyJSNext() {
             currentTitle = URLDecoder.decode(
                     url.substring(url.lastIndexOf('/') + 1),
                     StandardCharsets.UTF_8.name()
-            );
+            ).replaceFirst("\\.(mp4|m4a|mp3)$", "");
 
             player.setDataSource(url);
             player.prepareAsync();
@@ -277,6 +279,35 @@ private void notifyJSNext() {
     }
 
     public boolean isPlaying() { return player != null && player.isPlaying(); }
+
+    // ==================== FLOATING PLAYER ====================
+    FloatingPlayer floating() { return floating; }
+
+    /** File name of the song that is playing right now, or "". */
+    String nowPlaying() {
+        try {
+            return currentUrl == null || !isPlaying() ? "" : URLDecoder.decode(
+                    currentUrl.substring(currentUrl.lastIndexOf('/') + 1), StandardCharsets.UTF_8.name());
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    void togglePlayback() { if (isPlaying()) pause(); else resume(); }
+    void nextTrack() { notifyJSNext(); }
+    void previousTrack() { notifyJSPrev(); }
+
+    /** Played part of the current song, 0..1. */
+    float progress() {
+        float total = getDurationJS();
+        return total > 0 ? Math.max(0, Math.min(1, getCurrentPositionJS() / total)) : 0;
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        floating.onScreenChanged();
+    }
 
     // ==================== MEDIA SESSION & NOTIFICATION ====================
 private void updateNotificationMetadata(String title, String thumbUrl) {
@@ -400,7 +431,14 @@ private void updateMetadata() {
 
     NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
     nm.notify(NOTIF_ID, buildNotification(playing));
+    floating.update(currentTitle, currentArt, playing);
 }
+
+    private PendingIntent openAppIntent() {
+        Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        return open == null ? null : PendingIntent.getActivity(this, 3, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
 
     private Notification buildNotification(boolean playing) {
         PendingIntent toggleIntent = PendingIntent.getService(
@@ -423,7 +461,8 @@ private void updateMetadata() {
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle(currentTitle)
-                .setContentText("Tubeify")
+                .setContentText("Tubify")
+                .setContentIntent(openAppIntent())
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .addAction(android.R.drawable.ic_media_previous, "Prev", prevIntent)
                 .addAction(
@@ -455,7 +494,9 @@ private void updateMetadata() {
         int result = AudioManager.AUDIOFOCUS_REQUEST_FAILED;
 
         if (Build.VERSION.SDK_INT >= 26) {
-            focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            // One request for the whole session: a new one per song would send
+            // "focus lost" to our own previous listener, which can pause the new song.
+            if (focusRequest == null) focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(
                             new AudioAttributes.Builder()
                                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -615,6 +656,7 @@ public void seekJS(float seconds) {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        floating.hide();
         if (player != null) player.release();
         stopAutoNextCheck();
 
