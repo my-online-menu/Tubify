@@ -174,6 +174,13 @@
     </div>
     <input type="checkbox" role="switch" class="switch" id="floatingSwitch" onchange="setFloating(this.checked)">
   </label>
+  <label class="set-row">
+    <div>
+      <strong>Video loops</strong>
+      <span>A short silent clip from the music video, behind the big player. Uses about 1–3 MB per song, once.</span>
+    </div>
+    <input type="checkbox" role="switch" class="switch" id="clipsSwitch" onchange="setClips(this.checked)">
+  </label>
 
   <div class="set-title">About</div>
   <div class="set-row">
@@ -266,15 +273,31 @@
 
 <!-- FULL SCREEN AUDIO PLAYER -->
 <div id="fullAudioPlayer">
-    <div id="fullBackdrop"></div>
-    <div class="full-player-container">
-        <button class="close-top" onclick="closeFullAudioPlayer()" aria-label="Close"><svg class="ic line"><use href="#i-down"/></svg></button>
-
-        <img id="fullCover" src="/static/video-placeholder.png"
-     onerror="this.src='/static/video-placeholder.png';" alt="Cover">
-        <div class="full-info" id="fullInfo">No file playing</div>
-        <button class="player-save lib-btn" style="display:none;" onclick="saveRecent(currentPlayingPath)">＋ Save to library</button>
-
+    <!-- One slide is on screen, the other waits with the next song -->
+    <div class="slide">
+        <canvas class="slide-bg" width="40" height="80"></canvas>
+        <video class="slide-clip" muted loop playsinline preload="auto" disablepictureinpicture></video>
+        <div class="slide-shade"></div>
+        <div class="slide-main">
+            <img class="slide-cover" src="/static/video-placeholder.png" alt=""
+                 onerror="this.src='/static/video-placeholder.png';">
+            <div class="full-info">No file playing</div>
+            <button class="lib-btn slide-save" style="display:none;">＋ Save to library</button>
+        </div>
+    </div>
+    <div class="slide">
+        <canvas class="slide-bg" width="40" height="80"></canvas>
+        <video class="slide-clip" muted loop playsinline preload="auto" disablepictureinpicture></video>
+        <div class="slide-shade"></div>
+        <div class="slide-main">
+            <img class="slide-cover" src="/static/video-placeholder.png" alt=""
+                 onerror="this.src='/static/video-placeholder.png';">
+            <div class="full-info">No file playing</div>
+            <button class="lib-btn slide-save" style="display:none;">＋ Save to library</button>
+        </div>
+    </div>
+    <button class="close-top" onclick="closeFullAudioPlayer()" aria-label="Close"><svg class="ic line"><use href="#i-down"/></svg></button>
+    <div class="full-controls">
         <div class="slider-container">
             <input type="range" id="audioTimeline" min="0" max="1" value="0" step="0.1">
             <div class="time-display" id="fullTime">0:00</div>
@@ -287,6 +310,7 @@
             <button class="btn" onclick="playNextTrack()" aria-label="Next"><svg class="ic"><use href="#i-next"/></svg></button>
             <span class="btn ghost-slot"><svg class="ic line"><use href="#i-shuffle"/></svg></span>
         </div>
+        <div id="upNext"></div>
     </div>
 </div>
 

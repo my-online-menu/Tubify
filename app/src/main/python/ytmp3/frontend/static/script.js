@@ -226,6 +226,8 @@ socket.on("progress", d => {
 socket.on("completed", d => {
     clearTimeout(downloadWatchdog);
     const refreshed = loadLibrary();
+    clipStates.delete(d.file_path);
+    setTimeout(() => getClip(d.file_path), 1500);   // so the loop works offline too
     if (!download) return;
     if (download.mode === "play") {
         download.state = "saved";
@@ -332,6 +334,7 @@ function deleteRecent(paths) {
 function syncPlayerSave() {
     const unsaved = recentSongs.some(s => s.path === currentPlayingPath);
     document.querySelectorAll(".player-save").forEach(b => { b.style.display = unsaved ? "" : "none"; });
+    slides.forEach(s => { s.save.style.display = recentSongs.some(r => r.path === s.path) ? "" : "none"; });
 }
 
 // ================= LIBRARY =================
@@ -619,11 +622,6 @@ currentPlayer.addEventListener("loadedmetadata", () => {
         document.addEventListener("keydown", resume);
     });
 
-    // Full player UI update
-    if (currentIndex >= 0 && playlist[currentIndex]) {
-        fullCover.src = currentThumb || playlist[currentIndex].thumbnail || "/static/video-placeholder.png";
-        fullInfo.textContent = playlist[currentIndex].title || "No file playing";
-    }
 }
 
 
@@ -705,6 +703,7 @@ function toggleShuffle() {
     shuffleBag = [];
     if (shuffle) buildShuffleBag(currentIndex);
     syncShuffleButton();
+    settle(0);
 }
 
 function syncShuffleButton() {
@@ -716,6 +715,7 @@ window.playNextTrack = function(source) {
     console.log("Auto-playing next track. Triggered by:", source);
 
     if (!playlist || playlist.length === 0) return;
+    turnDir = 1;
 
     // Remember where we were so Prev can retrace (esp. in shuffle).
     if (currentIndex >= 0) {
@@ -759,6 +759,7 @@ window.playNextTrack = function(source) {
 // ================= PLAY PREV TRACK =================
 function playPrevTrack() {
     if (!playlist.length) return;
+    turnDir = -1;
 
     if (shuffle && playHistory.length) {
         currentIndex = playHistory.pop();   // go back through what actually played
@@ -780,13 +781,12 @@ function playPrevTrack() {
         initAudio(`/download/${track.path}`);
     }
 
+    updateFullAudioPlayer();
     syncMiniPlayButton();
 }
  
 // ================= FULL PLAYER ELEMENTS =================
 const fullAudioPlayer = document.getElementById("fullAudioPlayer");
-const fullCover = document.getElementById("fullCover");
-const fullInfo = document.getElementById("fullInfo");
 const fullPlayPauseBtn = document.getElementById("fullPlayPauseBtn");
 const audioTimeline = document.getElementById("audioTimeline");
 
@@ -803,12 +803,7 @@ function formatTime(sec) {
 function updateFullAudioPlayer() {
     if (currentIndex < 0 || !playlist.length) return;
 
-    const track = playlist[currentIndex];
-
-    fullCover.src = track.thumbnail || "/static/video-placeholder.png";
-    fullInfo.textContent = track.title || "No file playing";
-    document.getElementById("fullBackdrop").style.backgroundImage = track.thumbnail ? `url("${absoluteThumb(track.thumbnail)}")` : "none";
-
+    showTrack(playlist[currentIndex]);
     syncFullPlayButton();
     syncShuffleButton();
 }
@@ -876,28 +871,230 @@ miniPlayer.addEventListener("click", e => {
     if (!e.target.closest("button")) openFullAudioPlayer();
 });
 
+// ================= REEL =================
+// The full player shows one song per page: swipe up for the next, down for the
+// previous. "live" is the page on screen, "peek" waits with the neighbour.
+const slides = [...fullAudioPlayer.querySelectorAll(".slide")].map(el => ({
+    el, path: "",
+    cover: el.querySelector(".slide-cover"),
+    title: el.querySelector(".full-info"),
+    bg: el.querySelector(".slide-bg"),
+    clip: el.querySelector(".slide-clip"),
+    save: el.querySelector(".slide-save")
+}));
+let [live, peek] = slides;
+let turnDir = 1;            // 1 = next, -1 = previous
+let turning = null;         // timer while a page is moving
+let drag = null;
+let settleTimer = null;
+let clipsOn = localStorage.getItem("tubifyClips") !== "off";
+const clipStates = new Map();   // path -> promise of "ready" | "none" | "failed"
+
+slides.forEach(slide => {
+    slide.save.addEventListener("click", () => saveRecent(slide.path));
+    slide.cover.addEventListener("load", () => drawBackdrop(slide));
+    slide.clip.addEventListener("loadeddata", () => {
+        if (!slide.clip.hasAttribute("src")) return;
+        slide.el.classList.add("has-clip");
+        syncClips();
+    });
+});
+
+// The blurred cover behind the player: blurred once on a tiny canvas that is
+// stretched to the screen. A live CSS blur this big is far too heavy to move.
+function drawBackdrop(slide) {
+    const { width: w, height: h } = slide.bg, ctx = slide.bg.getContext("2d"), img = slide.cover;
+    const scale = 1.2 * Math.max(w / img.naturalWidth, h / img.naturalHeight);
+    const iw = img.naturalWidth * scale, ih = img.naturalHeight * scale;
+    ctx.clearRect(0, 0, w, h);
+    ctx.filter = "blur(3px) saturate(1.2)";
+    ctx.drawImage(img, (w - iw) / 2, (h - ih) / 2, iw, ih);
+}
+
+function playerOpen() { return fullAudioPlayer.classList.contains("open"); }
+
+// The song that Next (1) or Previous (-1) will play.
+function neighbour(dir) {
+    const n = playlist.length;
+    if (n < 2 || currentIndex < 0) return null;
+    if (dir < 0) return playlist[shuffle && playHistory.length ? playHistory[playHistory.length - 1] : (currentIndex - 1 + n) % n];
+    if (!shuffle) return playlist[(currentIndex + 1) % n];
+    if (!shuffleBag.length) buildShuffleBag(currentIndex);
+    return playlist[shuffleBag[shuffleBag.length - 1]];
+}
+
+function fillSlide(slide, song) {
+    if (slide.path === song.path) return;
+    slide.path = song.path;
+    slide.cover.src = song.thumbnail || "/static/video-placeholder.png";
+    slide.title.textContent = song.title || "No file playing";
+    setClip(slide, false);
+    syncPlayerSave();
+}
+
+function setClip(slide, on) {
+    if (on === slide.clip.hasAttribute("src")) return;
+    slide.el.classList.remove("has-clip");
+    if (on) slide.clip.src = `/clip/${encodeURIComponent(slide.path)}`;
+    else {
+        slide.clip.removeAttribute("src");
+        slide.clip.load();      // frees the video decoder
+    }
+    syncClips();
+}
+
+// The loop moves only while its song plays and the page is visible.
+function syncClips() {
+    const moving = playerOpen() && !document.hidden && isPlayingNow();
+    slides.forEach(slide => {
+        if (!slide.el.classList.contains("has-clip")) return;
+        if (moving && slide === live) slide.clip.play().catch(() => {});
+        else slide.clip.pause();
+    });
+    fullAudioPlayer.classList.toggle("on-clip", live.el.classList.contains("has-clip"));
+}
+
+// Makes the loop if the phone doesn't have it yet.
+function getClip(path) {
+    if (!clipsOn) return Promise.resolve("off");
+    if (!clipStates.has(path)) {
+        clipStates.set(path, fetch("/make_clip", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path })
+        }).then(r => r.json()).then(d => d.state).catch(() => "failed").then(state => {
+            if (state === "failed") setTimeout(() => clipStates.delete(path), 60000);   // offline or refused: try again later
+            return state;
+        }));
+    }
+    return clipStates.get(path);
+}
+
+// Once a page rests: get the next one ready, then the loops.
+function settle(delay = 350) {
+    clearTimeout(settleTimer);
+    if (!playerOpen() || document.hidden) return;
+    settleTimer = setTimeout(async () => {
+        if (drag || turning) return;
+        const next = neighbour(1), hint = document.getElementById("upNext");
+        hint.textContent = next ? `Swipe up · ${next.title}` : "";
+        if (next) fillSlide(peek, next);
+        for (const slide of next ? [live, peek] : [live]) {
+            const path = slide.path;
+            const state = await getClip(path);
+            if (!playerOpen()) return;
+            if (state === "ready" && clipsOn && slide.path === path) setClip(slide, true);
+        }
+    }, delay);
+}
+
+function placeSlides(offset, dir, animate) {
+    const height = fullAudioPlayer.clientHeight;
+    [live, peek].forEach(s => { s.el.style.transition = animate ? "transform .3s cubic-bezier(.2,.8,.3,1)" : "none"; });
+    live.el.style.transform = offset ? `translateY(${offset}px)` : "none";
+    peek.el.style.transform = `translateY(${offset + dir * height}px)`;
+    peek.el.style.visibility = "visible";
+}
+
+function endTurn() {
+    clearTimeout(turning);
+    turning = null;
+    placeSlides(0, 1, false);
+    peek.el.style.visibility = "hidden";
+}
+
+// Bring a song on screen, turning the page if the player is open.
+function showTrack(song) {
+    if (live.path === song.path) return;
+    const from = drag && Math.sign(-drag.offset) === turnDir ? drag.offset : 0;
+    const animate = live.path && playerOpen() && !document.hidden;
+    drag = null;
+    if (turning || !animate) endTurn();
+    if (!animate) {
+        fillSlide(live, song);
+    } else {
+        fillSlide(peek, song);
+        placeSlides(from, turnDir, false);
+        live.el.getBoundingClientRect();        // start the move from here
+        [live, peek] = [peek, live];
+        placeSlides(0, -turnDir, true);
+        turning = setTimeout(() => { endTurn(); settle(); }, 320);
+        syncClips();
+    }
+    settle();
+}
+
+fullAudioPlayer.addEventListener("touchstart", e => {
+    if (e.target === audioTimeline || e.touches.length > 1) return;
+    if (turning) endTurn();
+    const t = e.touches[0];
+    drag = { x: t.clientX, y: t.clientY, time: e.timeStamp, offset: 0, dir: 0, moving: false };
+}, { passive: true });
+
+fullAudioPlayer.addEventListener("touchmove", e => {
+    if (!drag) return;
+    const t = e.touches[0], dy = t.clientY - drag.y;
+    if (!drag.moving) {
+        if (Math.abs(dy) < 10 || Math.abs(dy) < Math.abs(t.clientX - drag.x)) return;
+        drag.moving = true;
+        drag.closing = dy > 0 && drag.y < 90;       // pulled down from the top edge
+    }
+    if (drag.closing) { drag.offset = dy; return; }
+    const dir = dy < 0 ? 1 : -1, song = neighbour(dir);
+    if (dir !== drag.dir && song) fillSlide(peek, song);
+    drag.dir = dir;
+    drag.offset = song ? dy : dy * 0.2;             // nothing there: only give a little
+    placeSlides(drag.offset, dir, false);
+    if (!song) peek.el.style.visibility = "hidden";
+}, { passive: true });
+
+function endDrag(e) {
+    if (!drag) return;
+    const { offset, dir, moving, closing, time } = drag;
+    if (moving && !closing && e.type === "touchend" && neighbour(dir)) {
+        const far = Math.abs(offset) > fullAudioPlayer.clientHeight * 0.2;
+        const fast = Math.abs(offset) > 40 && Math.abs(offset) / (e.timeStamp - time) > 0.45;
+        if (far || fast) {
+            dir > 0 ? playNextTrack() : playPrevTrack();    // showTrack() finishes the move
+            if (!drag) return;
+        }
+    }
+    drag = null;
+    if (closing && offset > 90) return closeFullAudioPlayer();
+    if (!moving || closing) return;
+    placeSlides(0, dir, true);
+    turning = setTimeout(() => { endTurn(); settle(); }, 320);
+}
+fullAudioPlayer.addEventListener("touchend", endDrag, { passive: true });
+fullAudioPlayer.addEventListener("touchcancel", endDrag, { passive: true });
+
+document.addEventListener("visibilitychange", () => { syncClips(); settle(); });
+
+function setClips(on) {
+    clipsOn = on;
+    localStorage.setItem("tubifyClips", on ? "on" : "off");
+    clipStates.clear();
+    if (!on) slides.forEach(s => setClip(s, false));
+}
+
+let closeTimer = null;
+
 function openFullAudioPlayer() {
+    clearTimeout(closeTimer);
+    fullAudioPlayer.classList.add("open");
     fullAudioPlayer.style.display = "flex";
     fullAudioPlayer.style.animation = "popIn 0.25s ease";
     updateFullAudioPlayer();
+    settle(0);
 }
 
-// Swipe down to close the full player.
-let swipeStart = null;
-fullAudioPlayer.addEventListener("touchstart", e => {
-    swipeStart = e.target === audioTimeline ? null : e.touches[0];
-}, { passive: true });
-fullAudioPlayer.addEventListener("touchend", e => {
-    if (!swipeStart) return;
-    const end = e.changedTouches[0], down = end.clientY - swipeStart.clientY;
-    if (down > 90 && down > 2 * Math.abs(end.clientX - swipeStart.clientX)) closeFullAudioPlayer();
-    swipeStart = null;
-}, { passive: true });
-
 function closeFullAudioPlayer() {
+    fullAudioPlayer.classList.remove("open");
     fullAudioPlayer.style.animation = "popOut 0.25s ease forwards";
-    setTimeout(() => {
+    closeTimer = setTimeout(() => {
         fullAudioPlayer.style.display = "none";
+        endTurn();
+        slides.forEach(s => setClip(s, false));
     }, 250);
 }
 
@@ -1014,6 +1211,7 @@ function syncMiniPlayButton() {
     setPlayIcon(playPauseBtn, playing);
     setPlayIcon(fullPlayPauseBtn, playing);
     document.body.classList.toggle("is-playing", playing);
+    syncClips();
 }
 
 // ================= BACKGROUND POLLING =================
@@ -1651,6 +1849,7 @@ function syncSettings() {
         ? "Android needs your permission: turn it on again and allow “Display over other apps” for Tubify."
         : "A small bubble over other apps while music plays. Tap it to open a mini player.";
     hint.classList.toggle("warn", state === "blocked");
+    document.getElementById("clipsSwitch").checked = clipsOn;
     document.getElementById("appVersion").textContent = native ? Android.getVersionJS() : "";
 }
 
@@ -1669,7 +1868,7 @@ async function checkNow() {
 function handleBack() {
     const modals = document.querySelectorAll(".tb-modal.open");
     if (modals.length) modals[modals.length - 1].classList.remove("open");
-    else if (fullAudioPlayer.style.display === "flex") closeFullAudioPlayer();
+    else if (playerOpen()) closeFullAudioPlayer();
     else if (document.getElementById("playlistSection").classList.contains("active") && currentPlaylistId) closePlaylistDetail();
     else if (!document.getElementById("searchSection").classList.contains("active")) switchTab("searchSection");
     else return false;

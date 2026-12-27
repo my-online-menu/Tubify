@@ -21,7 +21,7 @@ DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 RECENT_DIR = Path.home() / "tubeify_recent"
 RECENT_DIR.mkdir(parents=True, exist_ok=True)
 RECENT_MAX = 10
-SIDECARS = (".thumb", ".url", ".jpg")
+SIDECARS = (".thumb", ".url", ".jpg", ".clip")
 
 # Playlists are stored as a single JSON file in app-private home (survives
 # app updates, same as the songs). Shape:
@@ -302,8 +302,9 @@ def remove():
         return {"success": False}
 
     file_path = DOWNLOAD_DIR / path
-    # Sidecars: "<file>.thumb" (URL), "<file>.url" (source), "<file>.jpg" (image)
-    for sidecar in (".thumb", ".url", ".jpg"):
+    # Sidecars: "<file>.thumb" (URL), "<file>.url" (source), "<file>.jpg" (image),
+    # "<file>.clip" (short video loop, empty when the song has none)
+    for sidecar in SIDECARS:
         p = Path(str(file_path) + sidecar)
         if p.exists():
             p.unlink()
@@ -437,6 +438,72 @@ def remove_recent():
         for ext in ("",) + SIDECARS:
             (RECENT_DIR / (name + ext)).unlink(missing_ok=True)
     return jsonify({"success": True})
+
+
+# ---------------- Video loops ----------------
+_clip_slots = threading.Semaphore(2)
+
+
+def _source_url(name):
+    song = _folder_of(name) / name
+    try:
+        return Path(str(song) + ".url").read_text(errors="ignore").strip()
+    except OSError:
+        pass
+    try:
+        vid = _video_id_from_thumb(Path(str(song) + ".thumb").read_text(errors="ignore"))
+    except OSError:
+        vid = None
+    return f"https://www.youtube.com/watch?v={vid}" if vid else None
+
+
+def _clip_state(name):
+    """"ready", "none" (this song has no loop) or None (not tried yet)."""
+    try:
+        size = (_folder_of(name) / (name + ".clip")).stat().st_size
+    except OSError:
+        return None
+    return "ready" if size else "none"
+
+
+@app.route("/clip/<path:name>")
+def clip(name):
+    name = Path(name).name
+    if _clip_state(name) != "ready":
+        abort(404)
+    return send_file(_folder_of(name) / (name + ".clip"), mimetype="video/mp4", conditional=True)
+
+
+@app.route("/make_clip", methods=["POST"])
+def make_clip():
+    """Fetch the loop of a song if it isn't on the phone yet. Answers when done."""
+    name = Path((request.get_json(force=True, silent=True) or {}).get("path") or "").name
+    if not name or not (_folder_of(name) / name).exists():
+        return jsonify({"state": "failed"})
+    with _clip_slots:
+        state = _clip_state(name)
+        if state:
+            return jsonify({"state": state})
+        url = _source_url(name)
+        if not url:
+            return jsonify({"state": "none"})
+        try:
+            from ytmp3 import clips
+            try:
+                data = clips.make_clip(url)
+            except clips.NoClip as e:
+                print(f"No clip for {name}: {e}")
+                data = b""  # remembered, so it isn't tried again
+            # Look the folder up again: the song may have been saved or deleted meanwhile.
+            folder = _folder_of(name)
+            if (folder / name).exists():
+                part = folder / (name + ".clip.part")
+                part.write_bytes(data)
+                part.replace(folder / (name + ".clip"))
+            return jsonify({"state": "ready" if data else "none"})
+        except Exception as e:
+            print(f"Clip failed for {name}: {e}")
+            return jsonify({"state": "failed"})
 
 
 # ---------------- Playlists ----------------
