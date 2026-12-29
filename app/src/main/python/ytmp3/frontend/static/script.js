@@ -278,6 +278,7 @@ function playLocal(path) {
     if (index < 0) return;
     // It moves to the front of Recent, then continues with the others in that order.
     playlist = [recentSongs[index], ...recentSongs.filter((_, i) => i !== index)];
+    queueIsLibrary = false;
     resetShuffleState();
     playAudio(`/download/${encodeURIComponent(path)}`, recentSongs[index].thumbnail, 0);
 
@@ -338,9 +339,138 @@ function syncPlayerSave() {
 }
 
 // ================= LIBRARY =================
-let originalLibrary = []; 
+let newestLibrary = [];      // as the backend sends it: newest first
+let originalLibrary = [];    // the same songs in the order shown on screen
+let queueIsLibrary = false;  // playing from the Library (not a playlist or Recent)?
+let librarySort = localStorage.getItem("tubifySort") === "abc" ? "abc" : "newest";
+const byTitle = new Intl.Collator(undefined, { sensitivity: "base", numeric: true, ignorePunctuation: true });
 
-// ================= LIBRARY =================
+function sortLibrary() {
+    originalLibrary = [...newestLibrary];
+    if (librarySort !== "abc") return;
+    // Skip emoji, quotes and brackets in front, so "🔥 Cool" is found under C.
+    originalLibrary.forEach(s => { s.sortKey = s.title.replace(/^[^\p{L}\p{N}]+/u, "") || s.title; });
+    originalLibrary.sort((a, b) => byTitle.compare(a.sortKey, b.sortKey));
+}
+
+function syncSortButton() {
+    const abc = librarySort === "abc";
+    document.getElementById("sortLabel").textContent = abc ? "A–Z" : "Newest";
+    document.getElementById("sortBtn").setAttribute("aria-label",
+        abc ? "Sorted A to Z. Show newest first" : "Sorted by newest. Show A to Z");
+}
+
+function toggleLibrarySort() {
+    librarySort = librarySort === "abc" ? "newest" : "abc";
+    localStorage.setItem("tubifySort", librarySort);
+    syncSortButton();
+    sortLibrary();
+    reorderLibraryQueue();
+    filterLibrary();
+    document.getElementById("videoSection").scrollTop = 0;
+}
+
+// ----- LETTER STRIP (A–Z order): slide along it to jump through the list -----
+const libSection = document.getElementById("videoSection");
+const letterBar = document.getElementById("letterBar");
+const letterBubble = document.getElementById("letterBubble");
+const LETTERS_FROM = 10;     // shorter lists do not need it
+let letters = [];            // [{ letter, row }]: the first row of every letter
+let letterDrag = false;
+
+function letterOf(song) {
+    const first = [...song.sortKey][0].toUpperCase();
+    if (!/\p{L}/u.test(first)) return "#";
+    return first === "Й" ? first : first.normalize("NFKD")[0];    // É is under E, but Й is not И
+}
+
+function buildLetters(items) {
+    letters = [];
+    if (librarySort === "abc" && items.length >= LETTERS_FROM) {
+        const rows = document.getElementById("videoList").children, seen = new Set();
+        items.forEach((song, i) => {
+            const letter = letterOf(song);
+            if (!seen.has(letter)) { seen.add(letter); letters.push({ letter, row: rows[i] }); }
+        });
+    }
+    if (letters.length < 2) letters = [];
+    libSection.classList.toggle("with-letters", letters.length > 0);
+    drawLetters();
+}
+
+function drawLetters() {
+    if (!letters.length || !libSection.classList.contains("active")) return;
+    const listTop = document.getElementById("videoList").getBoundingClientRect().top + libSection.scrollTop;
+    letterBar.style.top = `${Math.round(listTop)}px`;
+    // Too many letters for the screen: print some, sliding still reaches them all.
+    const n = letters.length, fit = Math.max(2, Math.min(n, Math.floor(letterBar.clientHeight / 14)));
+    letterBar.innerHTML = Array.from({ length: fit }, (_, i) => {
+        const at = fit === n ? i : Math.round(i * (n - 1) / (fit - 1));
+        return `<span data-at="${at}">${escapeHtml(letters[at].letter)}</span>`;
+    }).join("");
+    markLetter();
+}
+
+function showLetter(at) {
+    let on = null;
+    for (const el of letterBar.children) if (+el.dataset.at <= at) on = el;
+    for (const el of letterBar.children) el.classList.toggle("on", el === on);
+}
+
+// While the list scrolls, light up the letter that is at the top.
+function markLetter() {
+    if (!letters.length || letterDrag) return;
+    const line = libSection.getBoundingClientRect().top + 40;
+    let at = 0;
+    while (at + 1 < letters.length && letters[at + 1].row.getBoundingClientRect().top <= line) at++;
+    showLetter(at);
+}
+
+function slideLetters(e) {
+    if (!letterDrag || !letters.length) return;
+    const bar = letterBar.getBoundingClientRect();
+    const y = Math.max(0, Math.min(bar.height - 1, e.clientY - bar.top));
+    const at = Math.floor(y / bar.height * letters.length);
+    letterBubble.textContent = letters[at].letter;
+    letterBubble.style.top = `${bar.top + y}px`;
+    letterBubble.classList.add("open");
+    showLetter(at);
+    libSection.scrollTop += letters[at].row.getBoundingClientRect().top - libSection.getBoundingClientRect().top - 8;
+}
+
+function endLetters() {
+    letterDrag = false;
+    letterBubble.classList.remove("open");
+}
+
+letterBar.addEventListener("pointerdown", e => {
+    letterDrag = true;
+    letterBar.setPointerCapture(e.pointerId);
+    slideLetters(e);
+});
+letterBar.addEventListener("pointermove", slideLetters);
+letterBar.addEventListener("pointerup", endLetters);
+letterBar.addEventListener("pointercancel", endLetters);
+let letterFrame = 0;
+libSection.addEventListener("scroll", () => {
+    if (letters.length && !letterFrame) letterFrame = requestAnimationFrame(() => { letterFrame = 0; markLetter(); });
+}, { passive: true });
+window.addEventListener("resize", drawLetters);
+
+// Next and Previous follow the list on screen. The song that is playing stays on.
+function reorderLibraryQueue() {
+    if (!queueIsLibrary || currentIndex < 0) return;
+    const at = new Map(originalLibrary.map((s, i) => [s.path, i]));
+    if (!at.has(currentPlayingPath)) return;
+    const move = list => list.map(i => at.get(playlist[i].path)).filter(i => i !== undefined);
+    shuffleBag = move(shuffleBag);
+    playHistory = move(playHistory);
+    playlist = [...originalLibrary];
+    currentIndex = at.get(currentPlayingPath);
+    updateNowPlayingHighlight();
+    settle(0);
+}
+
 function loadLibrary() {
     return fetch("/playlist")
         .then(r => {
@@ -348,11 +478,12 @@ function loadLibrary() {
             return r.json();
         })
         .then(data => {
-            originalLibrary = data.video || [];
+            newestLibrary = data.video || [];
+            sortLibrary();
             recentSongs = data.recent || [];
             restorePlayer();
             syncQueueWithLibrary();
-            renderLibrary(originalLibrary);
+            filterLibrary();
             renderRecent();
             const title = document.getElementById("libraryTitle");
             if (title) title.textContent = `Library (${originalLibrary.length})`;
@@ -381,6 +512,7 @@ function restorePlayer() {
     try { queue = JSON.parse(localStorage.getItem("tubifyQueue")) || []; } catch (e) { /* use the library */ }
     if (!queue.includes(path)) queue = originalLibrary.some(s => s.path === path) ? originalLibrary.map(s => s.path) : [path];
     playlist = queue.filter(p => songs.has(p)).map(p => songs.get(p));
+    queueIsLibrary = localStorage.getItem("tubifyQueueFrom") === "library";
     currentIndex = playlist.findIndex(s => s.path === path);
     currentPlayingPath = path;
     isAndroidPlayer = true;
@@ -432,6 +564,7 @@ function renderLibrary(items) {
     if (!container) return;
     if (!items.length) {
         container.innerHTML = `<div class="playlist-empty">${originalLibrary.length ? "No songs match your search." : "No songs yet. Find one in Search and tap Save."}</div>`;
+        buildLetters([]);
         return;
     }
 
@@ -471,10 +604,14 @@ function renderLibrary(items) {
 
     container.innerHTML = "";
     container.appendChild(frag);
+    buildLetters(items);
 }
 // Mark the row of the currently-playing song (green border) wherever it appears.
 function updateNowPlayingHighlight() {
-    if (currentPlayingPath) localStorage.setItem("tubifyQueue", JSON.stringify(playlist.map(s => s.path)));
+    if (currentPlayingPath) {
+        localStorage.setItem("tubifyQueue", JSON.stringify(playlist.map(s => s.path)));
+        localStorage.setItem("tubifyQueueFrom", queueIsLibrary ? "library" : "");
+    }
     syncPlayerSave();
     document.querySelectorAll(".list-item, .recent-tile").forEach(el => {
         if (el.dataset && el.dataset.path && el.dataset.path === currentPlayingPath) {
@@ -489,6 +626,7 @@ function updateNowPlayingHighlight() {
 function playByIndex(index) {
     // Playing from the Library: the play queue IS the library.
     playlist = [...originalLibrary];
+    queueIsLibrary = true;
     resetShuffleState();
 
     const track = playlist[index];
@@ -1492,6 +1630,7 @@ function playPlaylistSong(index) {
 
     // Playing from a playlist: the play queue IS this playlist.
     playlist = currentPlaylistSongs;
+    queueIsLibrary = false;
     resetShuffleState();
 
     const track = playlist[index];
@@ -1879,5 +2018,6 @@ function handleBack() {
 applyTheme(currentTheme());
 syncSettings();
 syncMiniPlayButton();
+syncSortButton();
 loadLibrary();
 startBackgroundSync();

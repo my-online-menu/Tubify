@@ -332,11 +332,64 @@ body {
   background: var(--surface);
   color: var(--text);
   outline: none;
-  margin: 4px 0 10px;
   transition: border-color var(--fast), box-shadow var(--fast);
 }
 #librarySearch:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
-.lib-search-wrap { padding: 0 0 2px; }
+.lib-search-wrap { display: flex; gap: 8px; margin: 4px 0 12px; }
+#librarySearch { flex: 1; min-width: 0; }
+#sortBtn { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 108px; padding: 0 14px; border-radius: var(--radius-sm); }
+#sortBtn .ic { width: 18px; height: 18px; }
+
+/* A–Z strip on the right edge of the library */
+#letterBar {
+  display: none;
+  position: fixed;
+  right: 0;
+  bottom: calc(var(--tab-h) + 92px);
+  width: 30px;
+  z-index: 900;
+  flex-direction: column;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#videoSection.active.with-letters ~ #letterBar { display: flex; }
+#videoSection.with-letters #videoList { padding-right: 16px; }
+#videoSection.with-letters::-webkit-scrollbar { width: 0; }
+#letterBar span {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: .68rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text-dim);
+}
+#letterBar span.on { color: var(--accent-bright); font-size: .86rem; }
+#letterBubble {
+  position: fixed;
+  right: 46px;
+  width: 64px;
+  height: 64px;
+  margin-top: -32px;
+  z-index: 1150;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50% 50% 6px 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 700 1.9rem var(--display);
+  box-shadow: var(--shadow);
+  opacity: 0;
+  transform: scale(.6);
+  transform-origin: 100% 50%;
+  transition: opacity var(--fast), transform var(--fast);
+  pointer-events: none;
+}
+#letterBubble.open { opacity: 1; transform: none; }
 
 /* ===== Playlist cards ===== */
 .playlist-card {
